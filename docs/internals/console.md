@@ -119,6 +119,8 @@ RPC 要求参数中的 `selfId` 精确匹配服务所属账号，接受操作返
 
 Koishi 原生交叉表单渲染器会给子组传入 `foldable: false`。高级分组使用独立的 `napuketto-config-group`
 表单角色，由控制台入口注册折叠渲染器。编辑事件继续交给原生表单，YAML 字段沿用原有层级。
+当宿主控制台（如 Koishi-CE）已原生折叠分组并传入 `meta.collapse === false` 时，
+`ConfigGroup.vue` 直接透传给原生表单，避免双重折叠。
 
 `settings.vue` 的关键逻辑：
 

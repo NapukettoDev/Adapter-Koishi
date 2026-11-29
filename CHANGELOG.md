@@ -1,5 +1,11 @@
 # koishi-plugin-adapter-napuketto
 
+## 0.0.70
+
+### Patch Changes
+
+- 修复 Koishi-CE 原生折叠后高级配置分组出现双重折叠的问题，保留原版 Koishi 的分组折叠行为。
+
 ## 0.0.69
 
 ### Patch Changes

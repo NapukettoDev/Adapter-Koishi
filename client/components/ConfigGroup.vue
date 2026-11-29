@@ -1,5 +1,11 @@
 <template>
-  <details class="config-group">
+  <component
+    v-if="props.schema.meta?.collapse === false"
+    :is="SchemaBase.Schema"
+    v-bind="$attrs"
+    :schema="innerSchema"
+  />
+  <details v-else class="config-group">
     <summary>{{ description }}</summary>
     <component :is="SchemaBase.Schema" v-bind="$attrs" :schema="innerSchema" />
   </details>
@@ -12,7 +18,7 @@ import { computed } from 'vue';
 defineOptions({ inheritAttrs: false });
 
 const props = defineProps<{
-  schema: { meta?: { description?: unknown } | null };
+  schema: { meta?: { description?: unknown; collapse?: unknown } | null };
 }>();
 
 const description = computed(() => {
