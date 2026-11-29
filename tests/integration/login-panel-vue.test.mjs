@@ -197,6 +197,19 @@ describe("Vue 登录面板", () => {
 });
 
 describe("Vue 配置分组", () => {
+    it("宿主已折叠分组时直接渲染原生表单", () => {
+        const { mount, container } = attach(ConfigGroup, {
+            schema: { type: "object", meta: { description: "功能与媒体策略", collapse: false } },
+        });
+        mount();
+        expect(container.querySelector("details, summary")).toBeNull();
+        const schema = JSON.parse(container.querySelector("[data-schema]")?.getAttribute("data-schema") ?? "{}");
+        expect(schema).toMatchObject({
+            type: "object",
+            meta: { role: "", description: "", collapse: false },
+        });
+    });
+
     it.each([undefined, null, { description: 12, required: true }])("容错 schema 元数据 %s", (meta) => {
         const { mount, container } = attach(ConfigGroup, { schema: { type: "object", meta } });
         mount();
