@@ -1,5 +1,11 @@
 # koishi-plugin-adapter-napuketto
 
+## 0.0.71
+
+### Patch Changes
+
+- 保留收到的 QQ 小程序分享卡片的 JSON 数据，让 Koishi 插件可以读取卡片内的链接。
+
 ## 0.0.70
 
 ### Patch Changes
