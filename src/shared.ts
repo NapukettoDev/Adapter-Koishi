@@ -124,8 +124,11 @@ function toKoishiElement<Element>(element: CanonicalElement, h: HFn<Element>): E
             return nonBlank(element.messageId) === undefined
                 ? h("text", { content: "[reply]" })
                 : h("quote", { id: element.messageId });
-        case "forward":
         case "json":
+            return typeof element.raw === "string" && element.raw.length > 0
+                ? h("json", { data: element.raw })
+                : h("text", { content: "[json]" });
+        case "forward":
         case "xml":
             return h("text", { content: `[${element.type}]` });
         default:

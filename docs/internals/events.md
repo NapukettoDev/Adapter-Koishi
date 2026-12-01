@@ -113,7 +113,8 @@ key 去重。
 | `image` / `voice` / `video` / `file` | `img` / `audio` / `video` / `file` | 优先使用有效 URL，随后使用非空路径；本地绝对路径转为 `file:` URL。保留已知图片尺寸、媒体时长及附件名称。无来源的媒体显示类型占位文本。 |
 | `face` | `face` | QQ 表情码 |
 | `reply` | `session.quote` / `Message.quote` | 保留原生消息 ID、可确认的作者 QQ 号与引用时间；正文保留其余元素。 |
-| `forward` / `json` / `xml` / `unknown` | `text` | 固定类型占位文本，避免把卡片内容或未知标签当作标记渲染。 |
+| `json` | `json` | QQ 小程序分享卡片的原始字符串保留在 `attrs.data`，由下游插件解析。缺少非空字符串时使用 `[json]` 占位。 |
+| `forward` / `xml` / `unknown` | `text` | 固定类型占位文本。 |
 
 `h` 通过 `HFn` 接口注入（生产 `bindKoishiH(koishiH)`，单测 `mockH()`），事件层不直接 import
 koishi 运行时。

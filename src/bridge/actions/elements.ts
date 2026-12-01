@@ -172,6 +172,7 @@ const elementHandlers: Record<
         return id === undefined ? { type: "text", text: "[face]" } : { type: "face", id };
     },
     audio: (_element, attrs) => mediaElement(attrs, "voice"),
+    json: () => ({ type: "text", text: "[json]" }),
     // koishi 视频元素：h("video", { src }) / h("video", ...)（OneBot video 段）
     video: (_element, attrs) => mediaElement(attrs, "video"),
     quote: (_element, attrs) => {

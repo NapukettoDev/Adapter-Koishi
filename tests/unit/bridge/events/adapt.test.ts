@@ -36,6 +36,19 @@ describe("adaptRawMessage", () => {
         expect(session.isDirect).toBe(false);
     });
 
+    it("群聊中的 QQ 小程序分享卡片保留原始 JSON，供 Koishi 插件提取链接", () => {
+        const bytesData = JSON.stringify({
+            app: "com.tencent.miniapp",
+            meta: { detail_1: { qqdocurl: "https://b23.tv/example?a=1&b=2" } },
+        });
+        const session = adaptRawMessage(
+            makeMsg({ elements: [{ elementType: ElementType.ARK, arkElement: { bytesData } }] }),
+            adaptOpts(),
+        );
+
+        expect(session.elements).toEqual([{ type: "json", attrs: { data: bytesData } }]);
+    });
+
     it("私聊 → type=message + subtype=private + channelId=private:+senderUin", () => {
         const session = adaptRawMessage(
             makeMsg({ chatType: 1, peerUin: "20001", peerUid: "u_sender" }),

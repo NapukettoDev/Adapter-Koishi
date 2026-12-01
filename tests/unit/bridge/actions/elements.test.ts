@@ -132,6 +132,11 @@ describe("toCanonicalElements", () => {
         );
     });
 
+    it("回发接收的 JSON 卡片时使用占位文本", () => {
+        const card = makeElement("json", { data: '{"app":"com.tencent.miniapp"}' });
+        expect(toCanonicalElements([card])).toEqual([{ type: "text", text: "[json]" }]);
+    });
+
     it("未知元素保留孩子、忽略陌生属性及原始标记", () => {
         const child = makeElement("text", { content: "<at/>" });
         expect(
