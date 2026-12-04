@@ -71,11 +71,11 @@
         "test:coverage": "vitest run --coverage"
     },
     "dependencies": {
-        "@napuketto/adapter": "0.27.0",
-        "@napuketto/kernel": "0.20.0",
-        "@napuketto/loader": "0.20.0",
-        "@napuketto/media": "0.6.0",
-        "@napuketto/network": "0.7.0"
+        "@napuketto/adapter": "0.27.8",
+        "@napuketto/kernel": "0.20.2",
+        "@napuketto/loader": "0.20.1",
+        "@napuketto/media": "0.7.1",
+        "@napuketto/network": "0.7.1"
     },
     "peerDependencies": {
         "koishi": "^4.18.11",
