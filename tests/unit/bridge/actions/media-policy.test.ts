@@ -2,7 +2,10 @@ import { link, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/
 import { tmpdir } from "node:os";
 import { join, relative, sep } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { stageAllowedMedia } from "../../../../src/bridge/actions/media/policy.js";
+import {
+    hardLinkOwnerMismatch,
+    stageAllowedMedia,
+} from "../../../../src/bridge/actions/media/policy.js";
 
 describe("本地媒体目录白名单", () => {
     let dir: string;
@@ -57,19 +60,47 @@ describe("本地媒体目录白名单", () => {
         await expect(readFile(staged, "utf8")).resolves.toBe("trusted");
     });
 
-    it("空白名单、目录、UNC、设备路径与 ADS 均被拒绝", async () => {
-        await expect(stage(trusted, [])).rejects.toMatchObject({ code: "INVALID_PARAM" });
+    it("空白名单给出明确配置提示，目录、UNC、设备路径与 ADS 均被拒绝", async () => {
+        await expect(stage(trusted, [])).rejects.toMatchObject({
+            code: "INVALID_PARAM",
+            message: expect.stringContaining("localMediaRoots"),
+        });
+        await expect(stage(trusted, ["   "])).rejects.toMatchObject({
+            code: "INVALID_PARAM",
+            message: expect.stringContaining("localMediaRoots"),
+        });
         for (const path of [root, "//server/share/file", "//?/C:/file", `${trusted}:alternate`]) {
             await expect(stage(path)).rejects.toMatchObject({ code: "INVALID_PARAM" });
         }
     });
 
-    it("拒绝多硬链接和超限文件，允许恰好等于限额的文件", async () => {
+    it("放行受控硬链接文件并拒绝超限文件，允许恰好等于限额的文件", async () => {
         const hardlink = join(root, "hardlink.png");
         await link(secret, hardlink);
-        await expect(stage(hardlink)).rejects.toMatchObject({ code: "INVALID_PARAM" });
+        const stagedHardlink = await stage(hardlink);
+        expect(stagedHardlink).not.toBe(hardlink);
+        await expect(readFile(stagedHardlink, "utf8")).resolves.toBe("outside");
+
         await expect(stage(trusted, [root], 6)).rejects.toMatchObject({ code: "INVALID_PARAM" });
         const staged = await stage(trusted, [root], 7);
         await expect(readFile(staged, "utf8")).resolves.toBe("trusted");
+    });
+
+    it("hardLinkOwnerMismatch 拒绝服务账号文件被他人目录硬链接引用", () => {
+        expect(
+            hardLinkOwnerMismatch({ nlink: 2n, uid: 1000n }, { nlink: 2n, uid: 2000n }, 1000),
+        ).toBe(true);
+        expect(
+            hardLinkOwnerMismatch({ nlink: 2n, uid: 1000n }, { nlink: 2n, uid: 1000n }, 1000),
+        ).toBe(false);
+        expect(
+            hardLinkOwnerMismatch({ nlink: 1n, uid: 1000n }, { nlink: 2n, uid: 2000n }, 1000),
+        ).toBe(false);
+        expect(
+            hardLinkOwnerMismatch({ nlink: 2n, uid: 2000n }, { nlink: 2n, uid: 2000n }, 1000),
+        ).toBe(false);
+        expect(
+            hardLinkOwnerMismatch({ nlink: 2n, uid: 1000n }, { nlink: 2n, uid: 2000n }, undefined),
+        ).toBe(false);
     });
 });

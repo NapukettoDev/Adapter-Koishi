@@ -1,5 +1,12 @@
 # koishi-plugin-adapter-napuketto
 
+## 0.0.72
+
+### Patch Changes
+
+- 出站本地媒体白名单未配置（`localMediaRoots` 为空）时返回明确配置提示，引导填写白名单目录或切换 `localFilePolicy: legacy`，不再与路径越界或大小超限混淆。
+- 对齐上游受控硬链接策略：白名单模式放行受信任目录内的合法硬链接普通文件（POSIX 上仍拒绝属主为服务账号但所在目录属于其他用户的多硬链接文件），并在 Windows 上对白名单前缀做大小写不敏感比对。
+
 ## 0.0.71
 
 ### Patch Changes
