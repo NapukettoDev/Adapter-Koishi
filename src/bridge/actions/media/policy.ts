@@ -1,12 +1,41 @@
 import { type BigIntStats, constants, createWriteStream } from "node:fs";
 import { lstat, open, readlink, realpath } from "node:fs/promises";
-import { resolve, sep } from "node:path";
+import { dirname, resolve, sep } from "node:path";
 import { pipeline } from "node:stream/promises";
 import { IpcError, isLocalPath } from "../../../shared.js";
 
+const WINDOWS = process.platform === "win32";
+const SERVICE_UID = WINDOWS ? undefined : process.getuid?.();
+
+/** 属主信息只取硬链接策略所需字段，便于对真实 stat 与边界值复用同一判定。 */
+export interface LinkOwnership {
+    nlink: bigint;
+    uid: bigint;
+}
+
+/**
+ * 授权单位是受信任根内的目录项：Linux `protected_hardlinks` 与 Windows `CreateHardLink`
+ * 的目标访问检查已阻止低权限方引用无权读取的 inode；缺少该保护的 POSIX 系统上，
+ * 拒绝「文件属主为服务账号而所在目录属于其他用户」的多硬链接文件，防止外带服务凭据。
+ */
+export function hardLinkOwnerMismatch(
+    file: LinkOwnership,
+    directory: LinkOwnership,
+    serviceUid: number | undefined,
+): boolean {
+    if (file.nlink <= 1n || serviceUid === undefined) {
+        return false;
+    }
+    const service = BigInt(serviceUid);
+    return file.uid === service && directory.uid !== service;
+}
+
 function contains(root: string, target: string): boolean {
     const prefix = root.endsWith(sep) ? root : root + sep;
-    return target.startsWith(prefix) && target.length > prefix.length;
+    const matched = WINDOWS
+        ? target.toLowerCase().startsWith(prefix.toLowerCase())
+        : target.startsWith(prefix);
+    return matched && target.length > prefix.length;
 }
 
 async function isUnderAllowedRoot(target: string, roots: string[]): Promise<boolean> {
@@ -30,15 +59,33 @@ function invalidLocalMedia(): IpcError {
     );
 }
 
+function unconfiguredMediaRoots(): IpcError {
+    return new IpcError(
+        "未配置允许的本地媒体目录（localMediaRoots），请在适配器配置中填写白名单目录或将 localFilePolicy 设为 legacy",
+        "INVALID_PARAM",
+    );
+}
+
+function checkLinkPolicy(file: BigIntStats, directory: BigIntStats | undefined): void {
+    if (!file.isFile()) {
+        throw invalidLocalMedia();
+    }
+    if (directory !== undefined && hardLinkOwnerMismatch(file, directory, SERVICE_UID)) {
+        throw new IpcError(
+            `本地媒体文件有 ${file.nlink} 个硬链接，且属主为服务账号而所在目录属于其他用户，出于安全策略拒绝`,
+            "INVALID_PARAM",
+        );
+    }
+}
+
 function sameFile(expected: BigIntStats, actual: BigIntStats): boolean {
     return (
         actual.isFile() &&
-        actual.nlink === 1n &&
         actual.dev === expected.dev &&
         actual.ino === expected.ino &&
+        actual.ino !== 0n &&
         actual.size === expected.size &&
-        actual.mtimeNs === expected.mtimeNs &&
-        actual.ctimeNs === expected.ctimeNs
+        actual.mtimeNs === expected.mtimeNs
     );
 }
 
@@ -48,8 +95,11 @@ export async function stageAllowedMedia(
     maxBytes: number,
     createDestination: (target: string) => Promise<string>,
 ): Promise<string> {
+    if (roots.every((root) => root.trim() === "")) {
+        throw unconfiguredMediaRoots();
+    }
     try {
-        if (roots.length === 0 || !isLocalPath(path)) {
+        if (!isLocalPath(path)) {
             throw invalidLocalMedia();
         }
         const target = await realpath(path);
@@ -57,12 +107,9 @@ export async function stageAllowedMedia(
             throw invalidLocalMedia();
         }
         const expected = await lstat(target, { bigint: true });
-        if (
-            !expected.isFile() ||
-            expected.nlink !== 1n ||
-            expected.ino === 0n ||
-            expected.size > maxBytes
-        ) {
+        const directory = WINDOWS ? undefined : await lstat(dirname(target), { bigint: true });
+        checkLinkPolicy(expected, directory);
+        if (expected.ino === 0n || expected.size > maxBytes) {
             throw invalidLocalMedia();
         }
         // 避免最终路径分量被替换成链接，或在打开期间被替换成 FIFO 导致阻塞。
@@ -75,9 +122,11 @@ export async function stageAllowedMedia(
                 process.platform === "linux"
                     ? await readlink(`/proc/self/fd/${handle.fd}`)
                     : await realpath(target);
-            if (openedPath !== target || !sameFile(expected, await handle.stat({ bigint: true }))) {
+            const opened = await handle.stat({ bigint: true });
+            if (openedPath !== target || !sameFile(expected, opened)) {
                 throw invalidLocalMedia();
             }
+            checkLinkPolicy(opened, directory);
 
             const destination = await createDestination(target);
             // 从同一个句柄复制，使调用方路径后续被替换时，原生层仍读取本次副本。
@@ -97,7 +146,10 @@ export async function stageAllowedMedia(
         } finally {
             await handle.close();
         }
-    } catch {
+    } catch (error) {
+        if (error instanceof IpcError) {
+            throw error;
+        }
         // 路径越界、文件变更和 I/O 失败使用同一错误，避免暴露调用方无权读取的文件信息。
         throw invalidLocalMedia();
     }
