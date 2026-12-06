@@ -8,7 +8,7 @@
 allowBuilds:
     esbuild: true
 
-# 外部包在发布满一天后进入锁文件。Napuketto 五包由整组 IPC 门禁验证。
+# 外部包在发布满一天后进入锁文件。Napuketto 五包及关联协议包由整组 IPC 门禁验证。
 minimumReleaseAge: 1440
 minimumReleaseAgeExclude:
     - "@napuketto/adapter"
@@ -16,3 +16,4 @@ minimumReleaseAgeExclude:
     - "@napuketto/loader"
     - "@napuketto/media"
     - "@napuketto/network"
+    - "@kuro-bridge/*"

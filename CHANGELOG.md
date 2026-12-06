@@ -1,5 +1,13 @@
 # koishi-plugin-adapter-napuketto
 
+## 0.0.73
+
+### Patch Changes
+
+- 同步 Napuketto 0.8 里程碑发布组（`@napuketto/adapter@0.27.22`、`@napuketto/kernel@0.20.11`、`@napuketto/loader@0.20.1`、`@napuketto/media@0.7.2`、`@napuketto/network@0.7.3`），接入 QQNT 9.9.37-54395 校准、安全边界加固以及基于 `silkr` 的原生 SILK 编解码。
+- 将 `@kuro-bridge/*` 加入 `pnpm-workspace.yaml` 的 `minimumReleaseAgeExclude`，以支持 `@napuketto/adapter@0.27.22` 依赖的 `@kuro-bridge/protocol@^0.5.0`。
+- 清理代码注释与内部文档中过时的 `SILK WASM` 表述。
+
 ## 0.0.72
 
 ### Patch Changes

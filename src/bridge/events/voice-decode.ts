@@ -187,7 +187,7 @@ const defaultRemoveDirectory = (directory: string) =>
  * 限制可供 Koishi 消费的 WAV 目录。等待队列有界，排队或解码超过截止时间、
  * 队列已满、缓存已满、路径不可信或解码失败时都回退原始语音路径。
  * 调用方可用 signal 取消（软重登/停止/退出），解码器会把取消继续传给
- * @napuketto/media，由其终止实际执行 SILK WASM 的 Worker。
+ * @napuketto/media，由其终止实际执行 SILK 解码的 Worker。
  */
 export function createVoiceEnricher(options: VoiceEnricherOptions = {}): VoiceEnricher {
     const ttlMs = options.ttlMs ?? VOICE_TTL_MS;

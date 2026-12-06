@@ -167,11 +167,11 @@ importers:
   .:
     dependencies:
       '@napuketto/adapter':
-        specifier: 0.27.17
-        version: 0.27.17(supports-color@8.1.1)
+        specifier: 0.27.22
+        version: 0.27.22(supports-color@8.1.1)
       '@napuketto/kernel':
-        specifier: 0.20.9
-        version: 0.20.9
+        specifier: 0.20.11
+        version: 0.20.11
       '@napuketto/loader':
         specifier: 0.20.1
         version: 0.20.1
@@ -440,6 +440,11 @@ packages:
   '@koishijs/utils@7.3.2':
     resolution: {integrity: sha512-x9kEB/nM6l+Uqtnaqqf/FyuOxcT7snp+zu0oTEgV8Z7aZ7eBfuf3Ac1CTAlaiyGPW1aOgXMUg7WL44yVIfRlOw==}
 
+  '@kuro-bridge/protocol@0.5.0':
+    resolution: {integrity: sha512-wXnyG1XwQkb3hpQgAT9s5FUzJ5ZVChNHlbmn1Q+7Lnl6AgkzN+IyuuxQGoaQsoMZ7sxi4yX67h16smUkOqg9Jg==}
+    engines: {node: '>=22.18.0'}
+    hasBin: true
+
   '@napi-rs/wasm-runtime@1.2.6':
     resolution: {integrity: sha512-mRyDmEw9/fCDXCGfL1sbgIw/GUK0PVxRW4YwgPN61F3LQ+fSyoBFarJVzgGyhF6kRzEQZ0FejDqm4WLXSeqQmw==}
     engines: {node: ^20.19.0 || ^22.13.0 || >=23.5.0}
@@ -447,12 +452,12 @@ packages:
       '@emnapi/core': ^1.7.1 || 2.0.0-beta.2
       '@emnapi/runtime': ^1.7.1 || 2.0.0-beta.2
 
-  '@napuketto/adapter@0.27.17':
-    resolution: {integrity: sha512-m5yO5gLgN5Pb2ThdLLbNF/uzhDODwKgi/HNBLvGmrjpvB4umr8IRZOtgl+erPc1k0EzUP+lPkNxUNkoE29KUNw==}
+  '@napuketto/adapter@0.27.22':
+    resolution: {integrity: sha512-eRY2w9G5yYtyLyuWN1GyRZO5/sKnVGEyMYnb2rHan664aviHT3eLPZ2W6MkSPUNUdXayFsKHhwbyGfsGLGGjbw==}
     engines: {node: '>=24.11.0'}
 
-  '@napuketto/kernel@0.20.9':
-    resolution: {integrity: sha512-ye2LTjJh6nHp5qdrA5ZDfUG2iPC23F1h2JiIX2dvZbprP+IpaWrl3AY9QOjp+HQV6cm98UGBJKrlNj9zM/ZBwA==}
+  '@napuketto/kernel@0.20.11':
+    resolution: {integrity: sha512-wldl2tsDUPjAgDL8N05CRq7xkzujettk0aSeCVT7gufzGw0lYors/EWDQafxmnrkOSv/un2n17PLJpuDlW9piw==}
     engines: {node: '>=24.11.0'}
 
   '@napuketto/loader@0.20.1':
@@ -2321,6 +2326,10 @@ snapshots:
       cosmokit: 1.8.1
       inaba: 1.1.1
 
+  '@kuro-bridge/protocol@0.5.0':
+    dependencies:
+      zod: 4.6.7
+
   '@napi-rs/wasm-runtime@1.2.6(@emnapi/core@2.0.0-beta.2)(@emnapi/runtime@2.0.0-beta.2)':
     dependencies:
       '@emnapi/core': 2.0.0-beta.2
@@ -2328,9 +2337,10 @@ snapshots:
       '@tybys/wasm-util': 0.10.5
     optional: true
 
-  '@napuketto/adapter@0.27.17(supports-color@8.1.1)':
+  '@napuketto/adapter@0.27.22(supports-color@8.1.1)':
     dependencies:
-      '@napuketto/kernel': 0.20.9
+      '@kuro-bridge/protocol': 0.5.0
+      '@napuketto/kernel': 0.20.11
       '@napuketto/media': 0.7.2(supports-color@8.1.1)
       '@napuketto/network': 0.7.3
       zod: 4.6.7
@@ -2339,7 +2349,7 @@ snapshots:
       - supports-color
       - utf-8-validate
 
-  '@napuketto/kernel@0.20.9':
+  '@napuketto/kernel@0.20.11':
     dependencies:
       pino: 10.4.0
       smol-toml: 1.9.1
