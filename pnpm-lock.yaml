@@ -167,8 +167,8 @@ importers:
   .:
     dependencies:
       '@napuketto/adapter':
-        specifier: 0.28.0
-        version: 0.28.0(supports-color@8.1.1)
+        specifier: 0.28.1
+        version: 0.28.1(supports-color@8.1.1)
       '@napuketto/kernel':
         specifier: 0.20.11
         version: 0.20.11
@@ -447,8 +447,8 @@ packages:
       '@emnapi/core': ^1.7.1 || 2.0.0-beta.2
       '@emnapi/runtime': ^1.7.1 || 2.0.0-beta.2
 
-  '@napuketto/adapter@0.28.0':
-    resolution: {integrity: sha512-DWgUMttdhvVNtQFRsLTGtpyxR+hkkk7qmj/x7DQoXu4jWbV1Mf18ort0G2iZDfVOT3rSPsRoO4nlTup9TZFOZg==}
+  '@napuketto/adapter@0.28.1':
+    resolution: {integrity: sha512-xVDdtiUFTC0x2cSv1G1E6HPSnwvT0XCvTXX8SbnJarnkCGYcoByFBZP6XkxWbOJtjM/2GAErVLstDtDG6cE7bg==}
     engines: {node: '>=24.11.0'}
 
   '@napuketto/kernel@0.20.11':
@@ -2445,7 +2445,7 @@ snapshots:
       '@tybys/wasm-util': 0.10.5
     optional: true
 
-  '@napuketto/adapter@0.28.0(supports-color@8.1.1)':
+  '@napuketto/adapter@0.28.1(supports-color@8.1.1)':
     dependencies:
       '@napuketto/kernel': 0.20.11
       '@napuketto/media': 0.7.2(supports-color@8.1.1)
