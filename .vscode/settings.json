@@ -8,10 +8,30 @@
     },
     // TypeScript
     "js/ts.experimental.useTsgo": true,
+    "js/ts.tsdk.path": "node_modules\\typescript",
     // 界面与图标
     "material-icon-theme.folders.associations": {
         // docs
         "guides": "instructions",
         // src
+        "bridge": "middleware",
+        "runtime": "core",
     },
+    "material-icon-theme.files.associations": {
+        "vite.config.client.ts": "vite",
+    },
+    "files.exclude": {
+        "**/.fallow": true,
+        "**/.napuketto": true,
+        "**/node_modules": true,
+        "**/dist": true,
+        "**/lib": true,
+    },
+    "explorer.fileNesting.enabled": true,
+    "explorer.fileNesting.expand": false,
+    "explorer.fileNesting.patterns": {
+        "biome.json": ".editorconfig, .fallowrc.jsonc, vitest.config.ts, vite.config.client.ts",
+        "README.md": "CHANGELOG.md",
+        "package.json": "pnpm-lock.yaml, pnpm-workspace.yaml",
+    }
 }
