@@ -40,6 +40,22 @@ async function fakeResolveQq(opts: {
     };
 }
 
+/** loader 只读取文件头校验平台与架构，测试不会加载原生模块。 */
+function makeNativeHeader(): Buffer {
+    if (process.platform === "win32") {
+        const header = Buffer.alloc(70);
+        header.write("MZ", 0, "ascii");
+        header.writeUInt32LE(64, 0x3c);
+        header.write("PE\0\0", 64, "ascii");
+        header.writeUInt16LE(process.arch === "arm64" ? 0xaa64 : 0x8664, 68);
+        return header;
+    }
+    const header = Buffer.alloc(64);
+    header.set([0x7f, 0x45, 0x4c, 0x46, 2, 1, 1]);
+    header.writeUInt16LE(process.arch === "arm64" ? 0xb7 : 0x3e, 18);
+    return header;
+}
+
 describe("resolveEntry", () => {
     it("override 优先（不触发 import.meta.resolve）", () => {
         const entry = resolveEntry("@napuketto/kernel", "C:/repo/kernel.mjs");
@@ -240,18 +256,30 @@ describe("resolveLaunchOptions", () => {
         expect(relative(options.cwd, options.cfgDir)).toBe("10001");
     });
 
-    it("显式 qqPath 优先于 loader 的缓存环境设置，并在切换 cwd 前解析", async () => {
-        const root = mkdtempSync(join(tmpdir(), "napuketto-explicit-qq-"));
+    it.runIf(
+        (process.platform === "win32" || process.platform === "linux") &&
+            (process.arch === "x64" || process.arch === "arm64"),
+    )("显式相对 qqPath 按 Koishi 工作目录解析，且优先于 loader 环境设置", async () => {
+        const root = mkdtempSync(join(process.cwd(), "napuketto-explicit-qq-"));
         try {
             const app = join(root, "versions", "9.9.33-52230", "resources", "app");
             mkdirSync(app, { recursive: true });
             const wrapperPath = join(app, "wrapper.node");
-            writeFileSync(wrapperPath, Buffer.from([0x7f, 0x45, 0x4c, 0x46]));
-            const qqPath = relative(process.cwd(), join(root, "QQ.exe"));
-            vi.stubEnv("NAPUTO_QQ_FILES", join(root, "nonexistent"));
-            vi.stubEnv("NAPUTO_QQ_PATH", join(root, "nonexistent", "QQ.exe"));
+            const nativeHeader = makeNativeHeader();
+            writeFileSync(wrapperPath, nativeHeader);
+            writeFileSync(join(app, "major.node"), nativeHeader);
+            const executable = join(root, "QQ.exe");
+            writeFileSync(executable, "");
+            const qqPath = relative(process.cwd(), executable);
+            vi.stubEnv("NAPUKETTO_QQ_FILES", join(root, "nonexistent"));
+            vi.stubEnv("NAPUKETTO_QQ_PATH", join(root, "nonexistent", "QQ.exe"));
             const options = await resolveLaunchOptions(makeConfig({ qqPath }));
-            expect(options.qq).toMatchObject({ installDir: root, wrapperPath, source: "local" });
+            expect(options.qq).toMatchObject({
+                qqPath: executable,
+                installDir: root,
+                wrapperPath,
+                source: "local",
+            });
         } finally {
             vi.unstubAllEnvs();
             rmSync(root, { recursive: true, force: true });
