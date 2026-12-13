@@ -167,20 +167,20 @@ importers:
   .:
     dependencies:
       '@napuketto/adapter':
-        specifier: 0.29.0
-        version: 0.29.0(supports-color@8.1.1)
+        specifier: 0.29.1
+        version: 0.29.1(supports-color@8.1.1)
       '@napuketto/kernel':
-        specifier: 0.21.0
-        version: 0.21.0
+        specifier: 0.21.1
+        version: 0.21.1
       '@napuketto/loader':
-        specifier: 0.22.0
-        version: 0.22.0
+        specifier: 0.22.1
+        version: 0.22.1
       '@napuketto/media':
         specifier: 0.7.3
         version: 0.7.3(supports-color@8.1.1)
       '@napuketto/network':
-        specifier: 0.7.3
-        version: 0.7.3
+        specifier: 0.7.4
+        version: 0.7.4
     devDependencies:
       '@biomejs/biome':
         specifier: ^2.5.6
@@ -434,24 +434,24 @@ packages:
   '@koishijs/utils@7.3.2':
     resolution: {integrity: sha512-x9kEB/nM6l+Uqtnaqqf/FyuOxcT7snp+zu0oTEgV8Z7aZ7eBfuf3Ac1CTAlaiyGPW1aOgXMUg7WL44yVIfRlOw==}
 
-  '@napuketto/adapter@0.29.0':
-    resolution: {integrity: sha512-npQe3NizPhQ54mnj9QkdYsYku7U2IrFA/D2/qeJpqFVsljoxc4+M8lY9cqh6o0zp1FT/VVKCv0EBw7/49f+JuQ==}
+  '@napuketto/adapter@0.29.1':
+    resolution: {integrity: sha512-3A67fwNjNF6TBtKhq/mrIO8j7slzuf22Dt8zliCgh7Z9w0YyzS2vKmi+7qvLn02Ic0nHD8HqscJnvhcnsDYqmg==}
     engines: {node: '>=24.11.0'}
 
-  '@napuketto/kernel@0.21.0':
-    resolution: {integrity: sha512-y4S7J+MudfbUwDRybmjjynxJaAYRJcfeg51ED8qcSG7Pbm1c5l2ITDlYK9PLig173WcGPVhMc3z2gTYj+uIbdg==}
+  '@napuketto/kernel@0.21.1':
+    resolution: {integrity: sha512-M1oMLQYAnKDxXvOLptIxuUMuhPJyE54rA5tT/3oBP/u3uJSfKtuY6kdGwKEezUvTPyp3bTpE5zq9RjfQWJqUHA==}
     engines: {node: '>=24.11.0'}
 
-  '@napuketto/loader@0.22.0':
-    resolution: {integrity: sha512-Yn9Xu5HmacM69MQofyDqejUbNmaqMw9xCeE+rCj0e7b+l03hmEBquSlzTrrgD5eT+88obH0+QKAjOyPo33XJqg==}
+  '@napuketto/loader@0.22.1':
+    resolution: {integrity: sha512-yAqrA5ldRZAtTjhsKhkUzCZq2EU6jcC3HVIGRcNgkm6ykmU6/eOzYDGV7gafNor/ZT/EuNJLBn7OS7VI9OAnDw==}
     engines: {node: '>=24.11.0'}
 
   '@napuketto/media@0.7.3':
     resolution: {integrity: sha512-RtPkpmO9SoMXK5OEGZLs5fN4KOEySOQwT8AktJ7Xx68sP+bWXr9j+HhPp9ViJpU6rALm/S3myoGfjSYC7y6xlw==}
     engines: {node: '>=24.11.0'}
 
-  '@napuketto/network@0.7.3':
-    resolution: {integrity: sha512-OUqN+EsAwu7gDSXO63AiimhrVc7FAar2oREcr6Bgafge5Nywb6QdvbuZOF0pHbrkaT51+i/ftKqfndy7/7rvYQ==}
+  '@napuketto/network@0.7.4':
+    resolution: {integrity: sha512-/PuLNRgjAP1acUFCb0uQ36S4wdYtZ8hg7Rt7djNe4LcZLCpwbgWiijk0FKazKu47hfcfNZoQjwxoX33HP0p3pw==}
     engines: {node: '>=24.11.0'}
 
   '@noble/hashes@1.8.0':
@@ -2298,23 +2298,23 @@ snapshots:
       cosmokit: 1.8.1
       inaba: 1.1.1
 
-  '@napuketto/adapter@0.29.0(supports-color@8.1.1)':
+  '@napuketto/adapter@0.29.1(supports-color@8.1.1)':
     dependencies:
-      '@napuketto/kernel': 0.21.0
+      '@napuketto/kernel': 0.21.1
       '@napuketto/media': 0.7.3(supports-color@8.1.1)
-      '@napuketto/network': 0.7.3
+      '@napuketto/network': 0.7.4
       zod: 4.6.7
     transitivePeerDependencies:
       - bufferutil
       - supports-color
       - utf-8-validate
 
-  '@napuketto/kernel@0.21.0':
+  '@napuketto/kernel@0.21.1':
     dependencies:
       pino: 10.4.0
       smol-toml: 1.9.1
 
-  '@napuketto/loader@0.22.0':
+  '@napuketto/loader@0.22.1':
     dependencies:
       zod: 4.6.7
 
@@ -2327,7 +2327,7 @@ snapshots:
     transitivePeerDependencies:
       - supports-color
 
-  '@napuketto/network@0.7.3':
+  '@napuketto/network@0.7.4':
     dependencies:
       '@hono/node-server': 2.1.11(hono@4.13.23)
       hono: 4.13.23
