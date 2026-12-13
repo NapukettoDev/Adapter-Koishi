@@ -1,7 +1,7 @@
 /**
  * failure-reporter 单测（docs/internals/bot.md「数据库预热」）。
  *
- * 覆盖：首次完整告警 / 同因重复只计数 / 不同平台、不同错误码或消息各自保留证据 /
+ * 覆盖：首次完整告警 / 同因重复只计数 / 不同平台、不同错误码或类型各自保留证据 /
  * 冷却时间与重复阈值触发的摘要 / 日志后端异常不反噬调用方。
  */
 
@@ -50,10 +50,46 @@ describe("PreheatFailureReporter", () => {
         expect(warn).toHaveBeenCalledTimes(1);
     });
 
-    it("不同错误消息各自保留证据", () => {
+    it("异常属性读取失败仍会归并并告警", () => {
+        const { reporter, warn } = makeReporter();
+        const error = {
+            get code(): string {
+                throw new Error("bad getter");
+            },
+        };
+        reporter.report("user", "onebot", "a", error);
+        reporter.report("user", "onebot", "b", error);
+        expect(warn).toHaveBeenCalledOnce();
+    });
+
+    it("不同正文不会无限拆分告警", () => {
+        const { reporter, warn } = makeReporter();
+        for (let i = 0; i < 1000; i++) {
+            reporter.report("channel", "onebot", String(i), new Error(`failed row ${i}`));
+        }
+        expect(warn).toHaveBeenCalledTimes(21);
+        expect(warn.mock.calls.at(-1)?.[2]).toBe(1000);
+    });
+
+    it("保留近期活跃组，淘汰容量外和闲置的故障", () => {
+        const { reporter, warn, advance } = makeReporter();
+        const report = (code: number) => reporter.report("channel", "onebot", "key", { code });
+        for (let i = 0; i < 128; i++) report(i);
+        report(0);
+        report(128);
+        report(0);
+        expect(warn).toHaveBeenCalledTimes(129);
+        report(1);
+        expect(warn).toHaveBeenCalledTimes(130);
+        advance(600_000);
+        report(0);
+        expect(warn.mock.calls.at(-1)?.[0]).toContain("首次");
+    });
+
+    it("不同异常类型各自保留证据", () => {
         const { reporter, warn } = makeReporter();
         reporter.report("channel", "onebot", "g1", new Error("boom-1"));
-        reporter.report("channel", "onebot", "g2", new Error("boom-2"));
+        reporter.report("channel", "onebot", "g2", new TypeError("boom-2"));
         expect(warn).toHaveBeenCalledTimes(2);
     });
 

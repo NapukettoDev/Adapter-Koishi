@@ -53,7 +53,12 @@ export class PendingRequests {
             promise: new Promise<unknown>((resolve, reject) => {
                 const timer = setTimeout(() => {
                     this.pending.delete(id);
-                    reject(new IpcError(`动作超时（${timeoutMs}ms）: ${action}`, "TIMEOUT"));
+                    reject(
+                        new IpcError(
+                            `动作超时（${timeoutMs}ms），执行结果未知: ${action}`,
+                            "TIMEOUT",
+                        ),
+                    );
                 }, timeoutMs);
                 this.pending.set(id, { action, resolve, reject, timer });
             }),

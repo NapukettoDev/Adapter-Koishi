@@ -11,8 +11,8 @@ export class ControlledWritable extends Writable {
     readonly written: string[] = [];
     private finishWrite: ((error?: Error | null) => void) | undefined;
 
-    constructor() {
-        super({ highWaterMark: 1 });
+    constructor(highWaterMark = 1) {
+        super({ highWaterMark });
     }
 
     override _write(

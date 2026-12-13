@@ -3,6 +3,7 @@ import { ElementType, type RawMessage } from "@napuketto/kernel";
 import { IpcGroupRequestSchema } from "../../runtime/ipc/index.js";
 import { normalizeMessageTime } from "../../shared.js";
 import { adaptRawMessageWithMedia, messageChannel, messageIdentities } from "./adapt.js";
+import { DeliveryWindow, type Reservation } from "./delivery.js";
 import {
     type AdaptedEvent,
     adaptGroupRequest,
@@ -33,12 +34,6 @@ const MESSAGE_DEDUPE_WINDOW_MS = 10 * 60 * 1000;
 const MAX_RECENT_MESSAGES = 4096;
 const RECALL_FALLBACK_MS = 500;
 
-/** 普通消息去重登记：提交（已派发）或释放（取消/未派发）。 */
-interface MessageReservation {
-    readonly key: string;
-    readonly token: symbol;
-}
-
 /** 安全收窄 OB11 事件外壳（读取字段抛错按非法事件处理）。 */
 function asOb11Event(value: unknown): Ob11EventPayload | null {
     try {
@@ -55,15 +50,9 @@ function asOb11Event(value: unknown): Ob11EventPayload | null {
 /** 事件桥（driver 事件源 → koishi dispatch）。 */
 export class NapukettoEventBridge implements EventBridge {
     private readonly options: EventBridgeOptions;
-    private readonly ob11Listeners = new Set<(event: Ob11EventPayload) => void>();
-    // 软重登会重建上游 OB11 订阅。保留 Bot 的去重记录以吸收未处理请求的重放。
-    private readonly recentEvents = new Map<string, number>();
-    /**
-     * 普通消息去重：进行中登记与已派发窗口分离。只有真正交给 Koishi 的消息
-     * 才写入 recentMessages；取消/未派发会释放登记，让重放仍可派发。
-     */
-    private readonly pendingMessages = new Map<string, symbol>();
-    private readonly recentMessages = new Map<string, number>();
+    private readonly ob11Listeners = new Set<(event: Ob11EventPayload) => unknown>();
+    private readonly events = new DeliveryWindow(MAX_RECENT_EVENTS);
+    private readonly messages: DeliveryWindow;
     private readonly queue: BoundedChannelQueue;
     private readonly identities = new Map<string, string>();
     private readonly recalls = new Map<
@@ -79,6 +68,10 @@ export class NapukettoEventBridge implements EventBridge {
 
     constructor(options: EventBridgeOptions) {
         this.options = options;
+        this.messages = new DeliveryWindow(
+            options.maxRecentMessages ?? MAX_RECENT_MESSAGES,
+            options.messageDedupeWindowMs ?? MESSAGE_DEDUPE_WINDOW_MS,
+        );
         this.queue = new BoundedChannelQueue({
             ...(options.maxPendingPerChannel !== undefined
                 ? { maxPendingPerChannel: options.maxPendingPerChannel }
@@ -86,21 +79,13 @@ export class NapukettoEventBridge implements EventBridge {
             ...(options.maxPendingTotal !== undefined
                 ? { maxPendingTotal: options.maxPendingTotal }
                 : {}),
-            onOverflow: (_key, reason) => {
+            onOverflow: (_key, reason, total) => {
                 this.report(
                     new Error(reason === "channel" ? "频道消息队列已满" : "全局消息队列已满"),
-                    "消息队列饱和（已立即派发，顺序降级）",
+                    `消息队列饱和（累计拒绝 ${total} 条）`,
                 );
             },
         });
-    }
-
-    private get dedupeWindow(): number {
-        return this.options.messageDedupeWindowMs ?? MESSAGE_DEDUPE_WINDOW_MS;
-    }
-
-    private get maxRecentMessages(): number {
-        return this.options.maxRecentMessages ?? MAX_RECENT_MESSAGES;
     }
 
     /** 在订阅或重新装配时记录基准，ready 回放沿用同一个值。 */
@@ -117,6 +102,8 @@ export class NapukettoEventBridge implements EventBridge {
      */
     cancelPending(): void {
         this.generation += 1;
+        this.messages.clearPending();
+        this.events.clearPending();
         this.queue.cancelAll();
         for (const { timer } of this.recalls.values()) {
             clearTimeout(timer);
@@ -124,7 +111,7 @@ export class NapukettoEventBridge implements EventBridge {
         this.recalls.clear();
     }
 
-    /** 处理一条 kernel 事件（apply() 层作为 DriverEvents.onEvent 注入）。 */
+    /** 处理一条 kernel 事件（Bot 层作为 DriverEvents.onEvent 注入）。 */
     handle(payload: { service: string; name: string; args: unknown[] }): void {
         if (payload.service === "ob11") {
             this.dispatchOb11(payload.args[0]);
@@ -210,82 +197,24 @@ export class NapukettoEventBridge implements EventBridge {
     private acceptMessage(raw: RawMessage): void {
         const selfId = this.options.selfId();
         const channel = messageChannel(raw, selfId, this.resolveUin);
-        const reservation =
-            channel === undefined
-                ? undefined
-                : this.reserveMessage(selfId, channel.channelId, raw.msgId);
-        if (reservation === "duplicate") {
-            return;
+        let reservation: Reservation | undefined;
+        if (channel !== undefined) {
+            // QQ 号、频道 ID 和消息 ID 不包含 U+0000。
+            const key = `${selfId}\u0000${channel.channelId}\u0000${raw.msgId}`;
+            if (this.messages.has(key)) return;
+            reservation = this.messages.reserve(key);
         }
-        const key = channel?.channelId ?? "unroutable";
         const generation = this.generation;
-        this.queue.enqueue(key, {
+        this.queue.enqueue(channel?.channelId ?? "unroutable", {
             run: (signal) => this.adaptAndDispatch(raw, reservation, generation, signal),
-            cancel: () => {
-                if (reservation !== undefined) {
-                    this.releaseMessage(reservation);
-                }
-            },
+            // 队列拒绝入队或取消待处理任务时均会释放占位。
+            cancel: () => reservation?.release(),
         });
-    }
-
-    private reserveMessage(
-        selfId: string,
-        channelId: string,
-        messageId: string,
-    ): MessageReservation | "duplicate" {
-        // U+0000 不会出现在 QQ 号、频道 ID 或消息 ID 中，避免拼接歧义。
-        const key = `${selfId}\u0000${channelId}\u0000${messageId}`;
-        const now = Date.now();
-        const seenUntil = this.recentMessages.get(key);
-        if (seenUntil !== undefined) {
-            if (seenUntil >= now) {
-                return "duplicate";
-            }
-            this.recentMessages.delete(key);
-        }
-        if (this.pendingMessages.has(key)) {
-            return "duplicate";
-        }
-        const token = Symbol(key);
-        this.pendingMessages.set(key, token);
-        return { key, token };
-    }
-
-    private commitMessage(reservation: MessageReservation): void {
-        if (this.pendingMessages.get(reservation.key) !== reservation.token) {
-            return;
-        }
-        this.pendingMessages.delete(reservation.key);
-        const now = Date.now();
-        this.recentMessages.delete(reservation.key);
-        this.recentMessages.set(reservation.key, now + this.dedupeWindow);
-        if (this.recentMessages.size <= this.maxRecentMessages) {
-            return;
-        }
-        for (const [key, expiresAt] of this.recentMessages) {
-            if (expiresAt <= now) {
-                this.recentMessages.delete(key);
-            }
-        }
-        while (this.recentMessages.size > this.maxRecentMessages) {
-            const oldest = this.recentMessages.keys().next().value;
-            if (oldest === undefined) {
-                break;
-            }
-            this.recentMessages.delete(oldest);
-        }
-    }
-
-    private releaseMessage(reservation: MessageReservation): void {
-        if (this.pendingMessages.get(reservation.key) === reservation.token) {
-            this.pendingMessages.delete(reservation.key);
-        }
     }
 
     private dispatchRecall(event: AdaptedEvent, fromOb11: boolean): void {
         const { key, fields } = event;
-        if (fields.timestamp < this.minMessageTime || this.recentEvents.has(key)) {
+        if (fields.timestamp < this.minMessageTime || this.events.has(key)) {
             return;
         }
         const pending = this.recalls.get(key);
@@ -334,25 +263,18 @@ export class NapukettoEventBridge implements EventBridge {
     }
 
     private dispatchOnce({ fields, key, expiresAt }: AdaptedEvent): void {
-        const seenUntil = this.recentEvents.get(key);
-        if (seenUntil !== undefined && seenUntil >= Date.now()) {
+        if (this.events.has(key)) return;
+        if (this.events.pendingCount >= MAX_RECENT_EVENTS) {
+            this.report(new Error("在途通知达到上限"), "通知派发已满（已丢弃）");
             return;
         }
-        this.recentEvents.delete(key);
-        if (this.recentEvents.size >= MAX_RECENT_EVENTS) {
-            const oldest = this.recentEvents.keys().next().value;
-            if (oldest !== undefined) {
-                this.recentEvents.delete(oldest);
-            }
-        }
-        this.recentEvents.set(key, expiresAt ?? Infinity);
-        this.dispatchSafely(fields);
+        void this.dispatch(fields, this.events.reserve(key, expiresAt));
     }
 
     /** 单条 RawMessage → 富化 → session → dispatch（同一频道按队列顺序）。 */
     private async adaptAndDispatch(
         msg: RawMessage,
-        reservation: MessageReservation | undefined,
+        reservation: Reservation | undefined,
         generation: number,
         signal: AbortSignal,
     ): Promise<void> {
@@ -368,9 +290,7 @@ export class NapukettoEventBridge implements EventBridge {
                 onError: (error, context) => this.report(error, context),
             });
         } catch (error) {
-            if (reservation !== undefined) {
-                this.releaseMessage(reservation);
-            }
+            reservation?.release();
             if (generation === this.generation && !signal.aborted) {
                 this.report(error, "消息事件转换失败（已丢弃）");
             }
@@ -378,63 +298,38 @@ export class NapukettoEventBridge implements EventBridge {
         }
         // 旧登录轮次的适配结果不得写入新轮次的去重/会话状态。
         if (generation !== this.generation || signal.aborted) {
-            if (reservation !== undefined) {
-                this.releaseMessage(reservation);
-            }
+            reservation?.release();
             return;
         }
-        await this.dispatchMessage(session, reservation);
+        await this.dispatch(session, reservation);
     }
 
-    private async dispatchMessage(
+    /** 普通消息和通知共用派发确认。同步结果当场结算，避免同一轮调用内的重放误判。 */
+    private async dispatch(
         fields: NapukettoSessionFields,
-        reservation: MessageReservation | undefined,
+        reservation: Reservation | undefined,
     ): Promise<void> {
         let result: unknown;
         try {
             result = this.options.dispatch(fields);
         } catch (error) {
-            if (reservation !== undefined) {
-                this.releaseMessage(reservation);
-            }
+            reservation?.release();
             this.report(error, "会话派发失败（同步）");
             return;
         }
         try {
-            const delivered = await result;
-            if (delivered === false) {
-                if (reservation !== undefined) {
-                    this.releaseMessage(reservation);
-                }
-                return;
-            }
-            if (reservation !== undefined) {
-                this.commitMessage(reservation);
-            }
+            const delivered =
+                result === undefined || typeof result === "boolean" ? result : await result;
+            if (delivered === false) reservation?.release();
+            else reservation?.commit();
         } catch (error) {
-            if (reservation !== undefined) {
-                this.releaseMessage(reservation);
-            }
+            reservation?.release();
             this.report(error, "会话派发失败（异步）");
         }
     }
 
-    /** 会话派发（非消息事件）：同步抛错与 Promise 拒绝都收敛为诊断，后续事件继续。 */
-    private dispatchSafely(fields: NapukettoSessionFields): void {
-        try {
-            const result = this.options.dispatch(fields);
-            if (result !== undefined) {
-                void Promise.resolve(result).catch((error: unknown) => {
-                    this.report(error, "会话派发失败（异步）");
-                });
-            }
-        } catch (error) {
-            this.report(error, "会话派发失败（同步）");
-        }
-    }
-
     /** 订阅原始 OB11 事件（docs/internals/actions.md）；返回退订函数。 */
-    onOb11(listener: (event: Ob11EventPayload) => void): () => void {
+    onOb11(listener: (event: Ob11EventPayload) => unknown): () => void {
         this.ob11Listeners.add(listener);
         return () => {
             this.ob11Listeners.delete(listener);
@@ -454,15 +349,23 @@ export class NapukettoEventBridge implements EventBridge {
         } catch (error) {
             this.report(error, "OB11 事件转换失败（原始订阅继续）");
         }
+        const generation = this.generation;
         // 快照遍历：订阅者在回调内退订不影响本轮其余订阅者。
         for (const listener of [...this.ob11Listeners]) {
             try {
-                listener(typed);
+                const result = listener(typed);
+                if (result !== undefined) {
+                    void Promise.resolve(result).catch((error: unknown) => {
+                        this.report(error, "OB11 订阅者异常（已隔离）");
+                    });
+                }
             } catch (error) {
                 // 单订阅者异常不中断其他订阅者（与 EventBroadcaster 同款容错）
                 this.report(error, "OB11 订阅者异常（已隔离）");
             }
         }
+        // 原始订阅回调可以同步停止 Bot 或发起重登。
+        if (generation !== this.generation) return;
         if (adapted?.fields.type === "message-deleted") {
             this.dispatchRecall(adapted, true);
         } else if (adapted !== undefined) {

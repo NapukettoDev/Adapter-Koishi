@@ -1,14 +1,14 @@
 /**
  * launch.ts：launch 工厂（docs/internals/bot.md）——launchSelfHost 组装 + 包入口解析。
  *
- * 参考 cli boot.ts 的组装方式。IPC 模式注入 adapterEntry/networkEntry 时，
- * loader IPC 分支整表挂载 OB11 动作桥（§5.14；解析失败 fail-soft 降级纯
+ * IPC 模式注入 adapterEntry/networkEntry 时，
+ * loader IPC 分支整表挂载 OB11 动作桥（解析失败 fail-soft 降级纯
  * kernel 动作面）。
  *
  * `resolveLaunchOptions` 为纯函数（不 spawn，可单测）；`buildLaunch` 返回
  * DriverLauncher（真实 spawn，由 driver 调用，不直接测）。
  *
- * ⚠️ 发布形态（2026-08-09 产品化）：`@napuketto/kernel` / `@napuketto/loader`
+ * 发布形态：`@napuketto/kernel` / `@napuketto/loader`
  * 为 dependencies（真实安装，不 bundle）——子进程要的是磁盘真实文件
  * （self-host.cjs / 平台 stub / kernel 入口），bundle 后资产丢失。
  * `resolveEntry` 用 `createRequire`（CJS 产物下 `import.meta.resolve` 被
@@ -238,7 +238,7 @@ export async function resolveLaunchOptions(
             "配置项 qqPath 无法解析为有效的 QQ 安装（请检查可执行文件与 versions 目录）",
         );
     }
-    // OB11 动作桥入口（§5.14）：ob11Actions !== false 时解析 adapter/network
+    // OB11 动作桥入口：ob11Actions !== false 时解析 adapter/network
     // 磁盘入口传给子进程（launcher 透传 NAPUKETTO_ADAPTER_ENTRY/NAPUKETTO_NETWORK_ENTRY，
     // loader IPC 分支检测到即装配）。解析失败（依赖未装/损坏）fail-soft 降级为
     // 纯 kernel 动作面——不阻断启动，老版本行为兜底。

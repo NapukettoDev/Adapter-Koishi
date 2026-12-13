@@ -133,9 +133,7 @@ function mediaElement(
         // 临时文件后发送；下载失败回退占位文本（media.ts）
         return toMedia(src);
     }
-    // 普通本地路径同样规范化（2026-08-09：redposter 实证 file:// 转路径后仍
-    // rich media transfer failed——Windows 反斜杠路径透传给 NT 读不到，
-    // 需统一转正斜杠；Electron/Chromium 内部按 URL 语义处理路径）
+    // QQ NT 按 URL 语义读取媒体，Windows 路径也需转换为正斜杠。
     return toMedia(normalizeMediaPath(src));
 }
 
@@ -145,7 +143,7 @@ const elementHandlers: Record<
     (element: LooseElement, attrs: Record<string, unknown>) => CanonicalElement
 > = {
     text: (element, attrs) => {
-        // koishi text 元素内容在 attrs.content（napcat 实证），children 兜底
+        // koishi text 元素内容在 attrs.content，children 兜底
         const content = String(attrs["content"] ?? "");
         const childrenText =
             element.children?.filter((child) => typeof child === "string").join("") ?? "";

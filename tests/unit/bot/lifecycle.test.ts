@@ -33,6 +33,7 @@ function setup() {
                 events.onLogin?.({ state: "logged_in", selfInfo: SELF });
             }),
             stop: vi.fn(async () => client.close()),
+            resolveEvents: vi.fn(),
             restartLogin: vi.fn(() => true),
             currentState: "ready",
             currentClient: client,

@@ -80,16 +80,25 @@ async function downloadElement(
     kind: MediaKind,
     options: AcquireMediaOptions,
 ): Promise<MediaElement | Extract<CanonicalElement, { type: "text" }>> {
-    let displayPath = "";
     try {
         const url = new URL(element.path);
-        displayPath = `: ${url.origin}${url.pathname}`;
         return { ...element, path: await download(url, createFile, kind.maxBytes, options) };
     } catch (error) {
-        const reason = error instanceof IpcError ? error.message : "请求或流式落盘失败";
+        // URL 路径和异常消息都可能携带私有标识，聊天和诊断仅使用固定文案。
+        const reason = downloadFailureReason(error);
         options.logger?.warn(`远程媒体下载失败（回退占位文本）：${reason}`);
-        return { type: "text", text: `[${kind.label}${displayPath}]` };
+        return { type: "text", text: `[${kind.label}下载失败]` };
     }
+}
+
+function downloadFailureReason(error: unknown): string {
+    if (error instanceof IpcError && error.code === "INVALID_STATE") {
+        return "临时目录不可用";
+    }
+    if (error instanceof media.MediaSizeLimitError) {
+        return "媒体超过大小上限";
+    }
+    return "请求或流式落盘失败";
 }
 
 function decodePercentBytes(payload: string): Buffer {
@@ -166,10 +175,7 @@ export async function acquireMedia(
                 return createFile(SAFE_EXTENSION.test(suffix) ? suffix : ".bin");
             },
         );
-        return {
-            ...element,
-            path: process.platform === "win32" ? staged.replaceAll("\\", "/") : staged,
-        };
+        return { ...element, path: staged };
     }
     return element;
 }

@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough, Writable } from "node:stream";
 import { launchSelfHost } from "@napuketto/loader";
+import type { Session } from "@satorijs/core";
 import { afterEach, beforeEach, expect, vi } from "vitest";
 import { NapukettoBot } from "../../src/bot/bot.js";
 import type { LogLevel } from "../../src/config.js";
@@ -19,50 +20,14 @@ import {
 import { PNG_BASE64 } from "../fixtures/png.js";
 
 vi.mock("koishi", async () => {
-    const { mockH } = await import("../helpers/events.js");
-    class Bot {
-        ctx: unknown;
-        config: unknown;
-        logger: unknown;
-        user = {};
-        /** 与 satorijs Status 对齐：OFFLINE=0 / ONLINE=1 / CONNECT=2 / DISCONNECT=3。 */
-        status = 0;
-        error: unknown;
-        get isActive(): boolean {
-            return this.status !== 0 && this.status !== 3;
-        }
-        online = vi.fn(() => {
-            this.status = 1;
-            this.error = undefined;
-        });
-        offline = vi.fn((error?: Error) => {
-            this.status = 0;
-            this.error = error;
-        });
-        async stop(): Promise<void> {
-            if (!this.isActive) {
-                return;
-            }
-            this.status = 3;
-            this.status = 0;
-        }
-        toJSON = vi.fn();
-        dispatch = vi.fn();
-        session = (event: object) => ({ ...event });
-
-        constructor(ctx: { logger(name: string): unknown }, config: unknown, adapterName: string) {
-            this.ctx = ctx;
-            this.config = config;
-            this.logger = ctx.logger(adapterName);
-        }
-    }
-    class MessageEncoder {}
+    // 用真实 Satori Bot、Session、编码器和元素工厂，不加载 Koishi 运行时。
+    const { Bot, MessageEncoder, h } = await import("@satorijs/core");
     return {
         // biome-ignore lint/style/useNamingConvention: 与 Koishi 导出名一致
         Bot,
         // biome-ignore lint/style/useNamingConvention: 与 Koishi 导出名一致
         MessageEncoder,
-        h: mockH(),
+        h,
     };
 });
 vi.mock("@koishijs/plugin-console", () => {
@@ -226,6 +191,8 @@ export function createConsole() {
     const addSharedEntry = vi.fn(addEntry);
     function createScope(effects: Set<() => void>) {
         const on = (event: string, callback: () => void) => {
+            // Satori 注册这些监听，本夹具由测试显式调用 start，不模拟全局 ready。
+            if (event === "ready" || event === "interaction/button") return () => undefined;
             if (event === "dispose") {
                 effects.add(callback);
                 return () => effects.delete(callback);
@@ -290,6 +257,8 @@ export function createConsole() {
     return {
         root: {
             ...root,
+            serial: vi.fn<() => Promise<void>>(),
+            emit: vi.fn<(session: Session, type: string, event: Session) => void>(),
             set: root.set.bind(root, new Set()),
             inject: root.inject.bind(root),
         },
@@ -333,12 +302,22 @@ interface TestConsoleListener {
     readonly options: { authority?: number } | undefined;
 }
 
-export function setupPanel(selfId = SELF_ID, consoleHost = createConsole(), logLevel?: LogLevel) {
+export function setupPanel(
+    selfId = SELF_ID,
+    consoleHost = createConsole(),
+    logLevel?: LogLevel,
+    config = { autoAssign: false, autoAuthorize: 0 },
+) {
     const effects = new Set<() => void>();
     const ctx = {
         ...consoleHost.createScope(effects),
+        // biome-ignore lint/style/useNamingConvention: Satori Bot 构造器使用的登录序号字段。
+        satori: { _loginSeq: 0, _sessionSeq: 0 },
+        bots: [],
+        emit: vi.fn(),
+        parallel: vi.fn(),
         baseDir,
-        config: { autoAssign: false, autoAuthorize: 0 },
+        config,
         inject(_services: string[], setup: (fork: unknown) => void) {
             setup(this);
         },
@@ -349,15 +328,23 @@ export function setupPanel(selfId = SELF_ID, consoleHost = createConsole(), logL
     };
     const bot = new NapukettoBot(ctx as unknown as ConstructorParameters<typeof NapukettoBot>[0], {
         selfId,
+        dataDir: baseDir,
         qqPath: "test-qq/QQ.exe",
         restart: { backoffMs: RESTART_DELAY_MS },
         ...(logLevel === undefined ? {} : { logLevel }),
     });
+    // 只观察业务派发，不让框架自身的 login-updated 混入断言。
+    Object.assign(bot, {
+        dispatchLoginEvent: vi.fn(),
+        dispatch: vi.fn(),
+    });
+    vi.spyOn(bot, "online");
     vi.spyOn(bot.logger, "info");
     vi.spyOn(bot.logger, "warn");
     const serviceName = `console.services.napuketto-login-${selfId}`;
     return {
         bot,
+        emitted: ctx.root.emit,
         logger: bot.logger,
         serviceName,
         provider: consoleHost.services.get(serviceName),

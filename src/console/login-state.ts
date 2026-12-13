@@ -6,8 +6,6 @@ export interface LoginView {
     onStateChange?(state: LoginState, self?: SelfInfo): void;
     /** 二维码更新（刷新/过期重取）。 */
     onQrChange?(qr: QrCodeData): void;
-    /** 登录失败错误。 */
-    onError?(error: unknown): void;
 }
 
 /** 登录观察者（驱动层回调 → 登录状态机）。 */
@@ -18,15 +16,15 @@ interface LoginObserver {
     onQr(qr: QrCodeData): void;
     /** driver.onReady：就绪（重置登录状态为 logged_in 快照保留）。 */
     onReady(): void;
-    /** driver.onExit：子进程退出（登录状态归 idle）。 */
-    onExit(): void;
+    /** 子进程退出。停止重试时传入可展示的原因。 */
+    onExit(terminalReason?: string): void;
 }
 
 /** 与 QQ 扫码提示一致的本地展示期限，宿主仍负责决定是否自动刷新。 */
 const QR_EXPIRY_MS = 2 * 60 * 1000;
 type TimedQrCode = QrCodeData & { expiresAt: number };
 
-/** 登录状态快照（apply() 层查询用）。 */
+/** 登录状态快照（Bot 层查询用）。 */
 export interface LoginSnapshot {
     state: LoginState;
     /** 最新二维码（waiting_scan 时有）。 */
@@ -35,6 +33,8 @@ export interface LoginSnapshot {
     self?: SelfInfo;
     /** 最近错误（failed 时）。 */
     lastError?: string;
+    /** 宿主已停止重试，需要重新启用插件。 */
+    terminal?: true;
     /** 登录轮次：每次重新登录/复位自增，异步身份查询只认同一轮快照。 */
     generation: number;
 }
@@ -49,6 +49,7 @@ export class NapukettoLoginState implements LoginObserver {
     private qr: TimedQrCode | null = null;
     private self: SelfInfo | null = null;
     private lastError: string | null = null;
+    private terminal = false;
     private generation = 0;
 
     constructor(view: LoginView = {}) {
@@ -65,19 +66,25 @@ export class NapukettoLoginState implements LoginObserver {
         return this.generation;
     }
 
-    /** 快照（apply() 层查询）。 */
+    /** 快照（Bot 层查询）。 */
     get snapshot(): LoginSnapshot {
         return {
             state: this.state,
             ...(this.state === "waiting_scan" && this.qr !== null ? { qr: this.qr } : {}),
             ...(this.self !== null ? { self: this.self } : {}),
             ...(this.lastError !== null ? { lastError: this.lastError } : {}),
+            ...(this.terminal ? { terminal: true } : {}),
             generation: this.generation,
         };
     }
 
     /** 收到登录状态（driver.onLogin）。message 为失败原因（如登录超时）。 */
     onLogin(state: LoginState, selfInfo?: SelfInfo, message?: string): void {
+        if (this.terminal) return;
+        if (state === "failed") {
+            this.fail(message ?? "登录失败");
+            return;
+        }
         const previousSelf = this.self;
         const previousError = this.lastError;
         if (state === "logged_in") {
@@ -90,7 +97,7 @@ export class NapukettoLoginState implements LoginObserver {
         if (state !== "waiting_scan") {
             this.qr = null;
         }
-        this.lastError = state === "failed" ? (message ?? "登录失败") : null;
+        this.lastError = null;
         if (state !== this.state) {
             this.transition(state);
         } else if (this.self !== previousSelf || this.lastError !== previousError) {
@@ -114,9 +121,14 @@ export class NapukettoLoginState implements LoginObserver {
         this.onLogin("logged_in");
     }
 
-    /** 子进程退出（driver.onExit）：登录状态归 idle（重启后重新登录）。 */
-    onExit(): void {
-        this.reset();
+    /** 错号会先终止登录再触发退出，迟到的退出回调不能覆盖首个原因。 */
+    onExit(terminalReason?: string): void {
+        if (this.terminal) return;
+        if (terminalReason !== undefined) {
+            this.fail(terminalReason, true);
+        } else {
+            this.reset();
+        }
     }
 
     /**
@@ -130,6 +142,7 @@ export class NapukettoLoginState implements LoginObserver {
         this.qr = null;
         this.self = null;
         this.lastError = null;
+        this.terminal = false;
         if (this.state === "idle") {
             this.notifyState();
         } else {
@@ -138,12 +151,13 @@ export class NapukettoLoginState implements LoginObserver {
     }
 
     /**
-     * 账号不一致/身份不可用：作废本轮身份并进入可重新登录的 failed 状态。
+     * 作废本轮身份，进入失败状态。只有可恢复失败允许在当前宿主重登。
      *
      * 不复用上一轮 self，避免后续事件或动作继续按旧账号派发。
      */
-    rejectIdentity(message: string): void {
+    fail(message: string, terminal = false): void {
         this.generation++;
+        this.terminal = terminal;
         this.qr = null;
         this.self = null;
         this.lastError = message;

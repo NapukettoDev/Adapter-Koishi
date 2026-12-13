@@ -5,7 +5,7 @@
   - idle：子进程启动中（加载态）
   - scanned：已扫码，待手机确认（加载态）
   - logged_in：登录成功（账号信息 + 重新登录）
-  - failed：登录失败（错误 + 重新登录）
+  - failed：登录失败（可重登，或需重新启用插件）
 -->
 <template>
   <!-- idle：未登录 / 子进程启动中 -->
@@ -41,7 +41,8 @@
   <!-- failed：登录失败 -->
   <div v-else-if="state === 'failed'" class="status-block">
     <p class="status-title">{{ lastError || message || '登录失败' }}</p>
-    <div class="button-row">
+    <p v-if="terminal">请检查账号配置和宿主日志，确认宿主已退出后重新启用插件。</p>
+    <div v-else class="button-row">
       <k-button class="relogin-button" :disabled="qrLoading" @click="emit('relogin')">
         重新登录
       </k-button>
@@ -71,6 +72,7 @@ defineProps<{
   self?: SelfInfo;
   /** 失败原因。 */
   lastError?: string;
+  terminal?: boolean;
   /** 重新登录按钮 loading（与二维码刷新共用，避免同时操作）。 */
   qrLoading: boolean;
 }>();

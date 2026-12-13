@@ -1,5 +1,5 @@
 /**
- * transform.ts：kernel 数据 → koishi Universal 形状翻译（自 bot.ts 拆出）。
+ * transform.ts：kernel 数据 → koishi Universal 形状翻译。
  *
  * 纯函数（仅 import type koishi Universal，不 import 运行时）→ 可单测
  * （docs/guides/development.md 单测边界：koishi 运行时 import 会崩单测）。
@@ -9,37 +9,51 @@
  */
 import { isRecord } from "@napuketto/kernel";
 import type { Bot, Universal } from "koishi";
+import { readList } from "../bridge/actions/codecs.js";
 import type { NapukettoInternal } from "../bridge/actions/internal.js";
+import type { NapukettoInternalOptions } from "../bridge/actions/types.js";
 import type { LoginSnapshot } from "../console/login-state.js";
 import { nonBlank, PRIVATE_PREFIX, qqId } from "../shared.js";
 
 /** kernel 好友列表 → koishi Universal.Friend 列表。 */
-export function toFriendList(raw: unknown): Universal.List<Universal.Friend> {
-    if (!Array.isArray(raw)) return { data: [] };
-    return {
-        data: raw.flatMap((friend: unknown) => {
-            if (!isRecord(friend)) return [];
+export function toFriendList(
+    raw: unknown,
+    logger?: NapukettoInternalOptions["logger"],
+): Universal.List<Universal.Friend> {
+    const data = readList(
+        raw,
+        "friend.getFriendList",
+        (friend) => {
+            if (!isRecord(friend)) return undefined;
             const id = qqId(friend["uin"]);
-            if (id === undefined) return [];
+            if (id === undefined) return undefined;
             const name = nonBlank(friend["nickname"]) ?? id;
-            return [{ user: { id, name }, nick: nonBlank(friend["remark"]) ?? name }];
-        }),
-    };
+            return { user: { id, name }, nick: nonBlank(friend["remark"]) ?? name };
+        },
+        logger,
+    );
+    return { data };
 }
 
 /** kernel 群列表 → koishi Universal.Guild 列表。 */
-export function toGuildList(raw: unknown): Universal.List<Universal.Guild> {
-    if (!Array.isArray(raw)) return { data: [] };
-    return {
-        data: raw.flatMap((group: unknown) => {
-            if (!isRecord(group)) return [];
+export function toGuildList(
+    raw: unknown,
+    logger?: NapukettoInternalOptions["logger"],
+): Universal.List<Universal.Guild> {
+    const data = readList(
+        raw,
+        "group.getGroupList",
+        (group) => {
+            if (!isRecord(group)) return undefined;
             const id = qqId(group["groupCode"]);
-            return id === undefined ? [] : [{ id, name: nonBlank(group["groupName"]) ?? id }];
-        }),
-    };
+            return id === undefined ? undefined : { id, name: nonBlank(group["groupName"]) ?? id };
+        },
+        logger,
+    );
+    return { data };
 }
 
-/** 私聊频道（`private:<uin>`，napcat 同款）。 */
+/** 私聊频道（`private:<uin>`）。 */
 export function toDirectChannel(userId: string): Universal.Channel {
     return {
         id: `${PRIVATE_PREFIX}${userId}`,
@@ -57,22 +71,12 @@ export function toTextChannel(channelId: string, guildName?: string): Universal.
     } satisfies Universal.Channel;
 }
 
-/**
- * 登录信息 → koishi Universal.User 字段增量。
- *
- * 返回「非空字段」增量（uin/nick 为空或缺失时不产出），调用方合并到
- * this.user——保持「selfId 可能为空的场景下保留既有值」语义。
- */
-export function toUserFields(partial: {
-    uin?: string | undefined;
-    nick?: string | undefined;
-}): Partial<Universal.User> {
-    const fields: Partial<Universal.User> = {};
-    const id = qqId(partial.uin);
-    const name = nonBlank(partial.nick);
-    if (id !== undefined) fields.id = id;
-    if (name !== undefined) fields.name = name;
-    return fields;
+/** Satori 的 user.id 与 selfId 联动。账号由构造器固定，后续只刷新同一账号的昵称。 */
+export function syncUser(bot: Pick<Bot, "selfId" | "user">, uin: unknown, nick: unknown): void {
+    const name = nonBlank(nick);
+    if (bot.user && uin === bot.selfId && name !== undefined) {
+        bot.user.name = name;
+    }
 }
 
 type LoginBot = Pick<Bot, "selfId" | "user" | "toJSON"> & {
@@ -92,35 +96,13 @@ export async function resolveBotLogin(
 ): Promise<Universal.Login> {
     if (self !== undefined) {
         if (isCurrent()) {
-            syncUser(bot, { uin: self.uin, nick: self.nick });
-            bot.selfId = self.uin;
+            syncUser(bot, self.uin, self.nick);
         }
     } else {
-        const data = (await bot.internal.getSelf()) as
-            | { uin?: string; nickname?: string }
-            | undefined;
-        if (!isCurrent()) {
-            return bot.toJSON();
-        }
-        if (data != null) {
-            // 查询结果与配置账号不一致时保留既有身份；账号闸门负责拒绝上线。
-            const id = qqId(data.uin);
-            if (id !== undefined && id !== bot.selfId) {
-                return bot.toJSON();
-            }
-            if (id !== undefined) {
-                bot.selfId = id;
-            }
-            syncUser(bot, { uin: data.uin, nick: data.nickname });
+        const data = await bot.internal.getSelf();
+        if (isCurrent() && isRecord(data)) {
+            syncUser(bot, data["uin"], data["nickname"]);
         }
     }
     return bot.toJSON();
-}
-
-export function syncUser(
-    bot: Pick<Bot, "user">,
-    partial: Parameters<typeof toUserFields>[0],
-): void {
-    bot.user ??= {} as Universal.User;
-    Object.assign(bot.user, toUserFields(partial));
 }

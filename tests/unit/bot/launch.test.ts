@@ -70,7 +70,7 @@ describe("resolveEntry", () => {
     });
 });
 
-describe("resolveLaunchOptions（强制扫码一次性标记，2026-09-08）", () => {
+describe("resolveLaunchOptions（强制扫码一次性标记）", () => {
     it("forceQr.current=true → qrOnly:true 且消费后清零", async () => {
         const forceQr = { current: true };
         const options = await resolveLaunchOptions(makeConfig(), {

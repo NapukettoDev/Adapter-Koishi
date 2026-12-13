@@ -81,9 +81,13 @@ describe("rejectIdentityMismatch", () => {
         );
         expect(onError).toHaveBeenCalledTimes(1);
         const [format, ...args] = onError.mock.calls[0] ?? [];
-        expect(String(format)).toContain("账号不一致：配置 selfId=%s，实际登录 uin=%s");
+        expect(String(format)).toContain("[napuketto] %s");
         expect(String(format)).toContain("请把插件配置 selfId 改成 %s，或改用 %s 重新扫码登录");
-        expect(args).toEqual(["10001", "20002", "20002", "10001"]);
+        expect(args).toEqual([
+            "账号不一致：配置 selfId=10001，实际登录 uin=20002",
+            "20002",
+            "10001",
+        ]);
     });
 
     it("③ offline 收到 Error，message 含两侧 uin（拒绝上线的失败原因）", () => {

@@ -17,10 +17,12 @@ function toError(error: unknown): Error {
 
 interface ClientBinding {
     onConnect(client: NapukettoIpcClient): void;
+    onClose(client: NapukettoIpcClient): void;
     onTransportError(): void;
     isActive(client: NapukettoIpcClient): boolean;
     getState(): DriverState;
     onReady(): void;
+    onUnready(): void;
     onEvent(payload: IpcEventPayload): void;
 }
 
@@ -50,6 +52,7 @@ export function connectHost(
     const client = new NapukettoIpcClient(transport, {
         ...(onJunkLine === undefined ? {} : { onJunkLine }),
         onHandlerError: (error) => events.onIpcError?.(toError(error)),
+        onClose: binding.onClose,
     });
     binding.onConnect(client);
     subscribeClient(client, host, events, binding);
@@ -78,6 +81,7 @@ function subscribeClient(
         if (reassembling) {
             // 先关旧会话的身份/动作闸门，再刷新事件积压基准。
             reassemblyPending = true;
+            binding.onUnready();
             events.onRelogin?.();
             events.onEventSubscription?.();
         }
@@ -87,8 +91,9 @@ function subscribeClient(
                 binding.onReady();
             } else if (status.phase === "ready" && reassemblyPending) {
                 reassemblyPending = false;
-                events.onReassembled?.();
+                binding.onReady();
             } else if (status.phase === "failed") {
+                binding.onUnready();
                 reassemblyPending = false;
                 // loader 用 INVALID_PARAM 上报不可恢复的配置校验失败。
                 if (status.error?.code === "INVALID_PARAM") {
@@ -106,6 +111,7 @@ function subscribeClient(
     });
     client.on("login", (message) => {
         if (active()) {
+            if (message.payload.state === "failed") binding.onUnready();
             events.onLogin?.(message.payload);
         }
     });

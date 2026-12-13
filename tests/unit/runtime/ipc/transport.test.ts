@@ -125,8 +125,8 @@ class FakeChildProcess extends EventEmitter {
     }
 }
 
-function createControlledTransport() {
-    const stdin = new ControlledWritable();
+function createControlledTransport(highWaterMark = 1) {
+    const stdin = new ControlledWritable(highWaterMark);
     const child = new FakeChildProcess({ stdin });
     const onWriteError = vi.fn();
     const transport = new ChildProcessIpcTransport(child as unknown as ChildProcess, onWriteError);
@@ -274,10 +274,52 @@ describe("ChildProcessIpcTransport", () => {
         expect(onClose).toHaveBeenCalledOnce();
     });
 
+    it("同步不可写时控制指令返回 false，传输和客户端都关闭", () => {
+        const { stdin, client, onClose, onWriteError } = createControlledTransport();
+        stdin.end();
+        expect(client.sendControl({ command: "status" })).toBe(false);
+        expect(stdin.written).toHaveLength(0);
+        expect(client.alive).toBe(false);
+        expect(onClose).toHaveBeenCalledOnce();
+        expect(onWriteError).toHaveBeenCalledExactlyOnceWith(
+            expect.objectContaining({ code: "IPC_STDIN_UNAVAILABLE" }),
+        );
+    });
+
+    it("底层同步报告写入错误时不等待下一拍的 error 事件", async () => {
+        const error = new Error("write failed");
+        const stdin = new Writable({ write: (_chunk, _encoding, done) => done(error) });
+        const child = new FakeChildProcess({ stdin });
+        const onWriteError = vi.fn();
+        const transport = new ChildProcessIpcTransport(
+            child as unknown as ChildProcess,
+            onWriteError,
+        );
+        const client = new NapukettoIpcClient(transport);
+        expect(client.sendControl({ command: "status" })).toBe(false);
+        expect(client.alive).toBe(false);
+        await flushStreams();
+        expect(onWriteError).toHaveBeenCalledExactlyOnceWith(error);
+    });
+
+    it("控制指令已提交后异步失败，关闭通道且不重发", async () => {
+        const { stdin, client, onClose, onWriteError } = createControlledTransport();
+        expect(client.sendControl({ command: "status" })).toBe(true);
+        const error = new Error("EPIPE");
+        stdin.completeWrite(error);
+        await flushStreams();
+        expect(client.alive).toBe(false);
+        expect(onClose).toHaveBeenCalledOnce();
+        expect(onWriteError).toHaveBeenCalledExactlyOnceWith(error);
+        expect(stdin.written).toHaveLength(1);
+    });
+
     it("提交的写入异步失败时拒绝所有在途请求，回调和 error 事件只关闭一次", async () => {
         const { stdin, child, onWriteError, transport, onClose, client } =
             createControlledTransport();
-        const pending = [client.request("first"), client.request("queued")].map((request) =>
+        const first = client.request("first");
+        stdin.completeWrite();
+        const pending = [first, client.request("second")].map((request) =>
             expect(request).rejects.toMatchObject({ code: "CLOSED" }),
         );
         expect(client.alive).toBe(true);
@@ -297,9 +339,17 @@ describe("ChildProcessIpcTransport", () => {
     it("stdin 无 error 事件时也处理已提交写入的回调错误", async () => {
         const { stdin, onWriteError, client } = createControlledTransport();
         stdin.cork();
-        const pending = expect(client.request("corked")).rejects.toMatchObject({ code: "CLOSED" });
+        await expect(client.request("corked")).rejects.toMatchObject({ code: "IPC_BACKPRESSURE" });
+        expect(stdin.writableLength).toBe(0);
+        stdin.uncork();
+        const pending = expect(client.request("submitted")).rejects.toMatchObject({
+            code: "CLOSED",
+        });
         expect(stdin.writableLength).toBeGreaterThan(0);
         stdin.destroy();
+        stdin.completeWrite(
+            Object.assign(new Error("destroyed"), { code: "ERR_STREAM_DESTROYED" }),
+        );
         await flushStreams();
         expect(client.alive).toBe(false);
         await pending;
@@ -337,6 +387,101 @@ describe("ChildProcessIpcTransport", () => {
         expect(onClose).toHaveBeenCalledOnce();
         expect(onWriteError).toHaveBeenCalledExactlyOnceWith(error);
         expect(stdin.listenerCount("error")).toBe(0);
+    });
+
+    it.each(["stdin-end", "stdin-close", "stdout-end", "stdout-close", "stdout-error"])(
+        "%s 无后续写入也会立即关闭 IPC 并释放 pending",
+        async (mode) => {
+            const { stdin, child, client, onClose } = createControlledTransport();
+            const pending = expect(client.request("pending", {}, 100)).rejects.toMatchObject({
+                code: "CLOSED",
+            });
+            stdin.completeWrite();
+            if (mode === "stdin-end") stdin.end();
+            else if (mode === "stdin-close") stdin.destroy();
+            else if (mode === "stdout-end") child.stdout.end();
+            else if (mode === "stdout-close") child.stdout.destroy();
+            else child.stdout.destroy(new Error("broken pipe"));
+            await flushStreams();
+            expect(client.alive).toBe(false);
+            await pending;
+            expect(onClose).toHaveBeenCalledOnce();
+        },
+    );
+
+    it("低于高水位的写入阻塞也不会在超时后追加旧动作", async () => {
+        const { stdin, client } = createControlledTransport(65536);
+        expect(client.sendControl({ command: "status" })).toBe(true);
+        expect(stdin.writableNeedDrain).toBe(false);
+        await expect(client.request("late", {}, 10)).rejects.toMatchObject({
+            code: "IPC_BACKPRESSURE",
+        });
+        stdin.completeWrite();
+        expect(stdin.written).toHaveLength(1);
+        expect(client.sendControl({ command: "status" })).toBe(true);
+        stdin.completeWrite();
+        client.close();
+        stdin.destroy();
+    });
+
+    it("背压期间跨超时拒绝新动作，排空后只写新请求", async () => {
+        vi.useFakeTimers();
+        const { stdin, client, onWriteError } = createControlledTransport();
+        try {
+            const first = expect(client.request("first", {}, 100)).rejects.toMatchObject({
+                code: "TIMEOUT",
+            });
+            const bytes = stdin.writableLength;
+            expect(bytes).toBeGreaterThan(0);
+            for (let round = 0; round < 2; round++) {
+                const blocked = Array.from({ length: 8 }, () =>
+                    client.request("blocked", { text: "x".repeat(1024) }, 100),
+                );
+                const results = Promise.allSettled(blocked);
+                const pending = client.pendingCount;
+                vi.advanceTimersByTime(100);
+                await first;
+                expect(pending).toBe(round === 0 ? 1 : 0);
+                for (const result of await results) {
+                    expect(result).toMatchObject({
+                        status: "rejected",
+                        reason: { code: "IPC_BACKPRESSURE" },
+                    });
+                }
+                expect(client.pendingCount).toBe(0);
+                expect(vi.getTimerCount()).toBe(0);
+                expect(stdin.writableLength).toBe(bytes);
+            }
+            stdin.completeWrite();
+            expect(stdin.written).toHaveLength(1);
+            expect(stdin.writableLength).toBe(0);
+            expect(client.sendControl({ command: "status" })).toBe(true);
+            expect(stdin.written).toHaveLength(2);
+            expect(stdin.written[1]).toContain('"status"');
+            stdin.completeWrite();
+            expect(onWriteError).not.toHaveBeenCalled();
+        } finally {
+            client.close();
+            stdin.destroy();
+            vi.useRealTimers();
+        }
+    });
+
+    it("背压期间控制指令和 pong 不排队，排空后恢复心跳", () => {
+        const { stdin, client, child } = createControlledTransport();
+        expect(client.sendControl({ command: "login" })).toBe(true);
+        const bytes = stdin.writableLength;
+        expect(client.sendControl({ command: "status" })).toBe(false);
+        child.stdout.write('{"v":1,"type":"ping"}\n');
+        expect(client.alive).toBe(true);
+        expect(stdin.writableLength).toBe(bytes);
+        stdin.completeWrite();
+        expect(stdin.written).toHaveLength(1);
+        child.stdout.write('{"v":1,"type":"ping"}\n');
+        expect(stdin.written[1]).toBe('{"v":1,"type":"pong"}\n');
+        stdin.completeWrite();
+        client.close();
+        stdin.destroy();
     });
 
     it("正常写入在背压下仍发送完整行并接收响应", async () => {

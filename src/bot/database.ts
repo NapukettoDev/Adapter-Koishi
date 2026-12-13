@@ -1,31 +1,7 @@
 /**
- * 数据库操作集中管理（docs/internals/bot.md）。
- *
- * 背景：插件此前无自有数据库操作——channel/user 落库全在 koishi 框架内部
- * （Session.getChannel）。而 koishi 的 getChannel 是 check-then-act：先 SELECT，
- * 未命中才 createChannel（INSERT）。多条消息同 tick dispatch（QQ 批量推送 + 群通知
- * 高频事件）时，各 session 的 SELECT 全部先于首个 INSERT 完成 → 多个 INSERT 撞
- * (id, platform) 唯一键（2026-08-09 实测：同批 4 条消息 → 1 成功 + 3 次
- * `UNIQUE constraint failed: channel.id, channel.platform`）。过滤系统占位消息
- * （senderUin="0"）只能消除系统场景，真实消息批量到达仍会触发。
- *
- * 本模块在 dispatch 前原子预热 channel/user：命中直接返回；未命中走单条原子
- * create（channel）或事务内 create user + create binding（user）。并发/跨进程
- * 撞唯一键时回读已存在记录，不覆盖 assignee / createdAt / binding.aid，也不在
- * 事务失败后遗留孤儿 user。预热后 koishi 的 getChannel/getUser SELECT 必命中，
- * 永远走不到 createChannel/createUser——从根上消除竞态。预热失败只告警不阻断
- * 消息（koishi get-or-create 兜底）。
- *
- * ⚠️ 框架侧根因已上报：koishijs/koishi#1545（getChannel/getUser check-then-act
- * 无原子性）；本模块为插件侧临时规避（根治待框架修复，届时本模块可降级/移除）。
- *
- * ⚠️ 服务访问（2026-08-09 修订）：cordis 的 provide 把服务注册在
- * ctx.root[symbols.internal]，但 resolveInject 只查当前 ctx 自己的 internal——
- * 插件 scope 的 ctx 自身 internal 为空对象会遮蔽 root 链，`ctx.database` 解析为
- * undefined 且每次访问都 emit `internal/warning`（实测每条消息刷 `property
- * database is not registered`）。修复：构造时收 `ctx.root`——root 的 internal 一定
- * 含 database，且 checkInject 对 root 直接放行（root 无 plugin runtime，不产生
- * warning）。配套 `NapukettoBot` 声明 static inject optional 双保险。
+ * 在 dispatch 前预热 channel 与 user，规避 Koishi 并发先查后建时的唯一键冲突
+ * （koishijs/koishi#1545）。同一 root 下按键排队，跨进程依赖唯一键和事务。
+ * 排队或等待数据库期间可能软重登，写入前须确认会话仍属当前轮次。
  */
 
 import type { Context } from "koishi";
@@ -57,6 +33,8 @@ const USER_KEY = "user:";
 const MISSING_DATABASE = new Error("ctx.database 不可用，跳过预热（koishi 兜底）");
 
 type Database = NonNullable<Context["database"]>;
+type IsCurrent = () => boolean;
+const STALE_PREHEAT = new Error("登录轮次已变更，撤销用户预热");
 
 /**
  * 同根上下文共享状态：per-key 串行队列 + 失败报告器。
@@ -98,7 +76,7 @@ export class NapukettoDatabase {
     private readonly queue: SerialQueue;
     /** 同根上下文共享的失败报告器（保留不同故障证据并限频）。 */
     private readonly failures: PreheatFailureReporter;
-    /** 收 root ctx（见文件头 ⚠️）。 */
+    /** 从 root 读取服务，避免插件作用域遮蔽可选的 database 注入。 */
     private readonly ctx: Context;
 
     constructor(ctx: Context) {
@@ -114,9 +92,9 @@ export class NapukettoDatabase {
      * 同 channel 串行排队（保证消息 dispatch 顺序与预热顺序一致），不同 channel
      * 并行。返回 promise 在预热完成（或降级跳过）后 resolve，绝不 reject。
      */
-    ensureChannel(data: EnsureChannelData): Promise<void> {
+    ensureChannel(data: EnsureChannelData, current: IsCurrent = () => true): Promise<void> {
         return this.queue.enqueue(`${CHANNEL_KEY}${data.platform}:${data.id}`, () =>
-            this.runEnsureChannel(data),
+            this.runEnsureChannel(data, current),
         );
     }
 
@@ -126,17 +104,18 @@ export class NapukettoDatabase {
      * 同 user 串行排队，不同 user 并行。`authority=0` 时跳过（koishi
      * autoAuthorize=0 不落库，保持语义）。绝不 reject。
      */
-    ensureUser(data: EnsureUserData): Promise<void> {
+    ensureUser(data: EnsureUserData, current: IsCurrent = () => true): Promise<void> {
         if (data.authority === 0) {
             return Promise.resolve();
         }
         return this.queue.enqueue(`${USER_KEY}${data.platform}:${data.userId}`, () =>
-            this.runEnsureUser(data),
+            this.runEnsureUser(data, current),
         );
     }
 
     /** 实际预热 channel：命中即返回；未命中单条原子 create，冲突后回读。 */
-    private async runEnsureChannel(data: EnsureChannelData): Promise<void> {
+    private async runEnsureChannel(data: EnsureChannelData, current: IsCurrent): Promise<void> {
+        if (!current()) return;
         const db = this.ctx.database;
         if (db === undefined) {
             this.failures.report("channel", data.platform, data.id, MISSING_DATABASE);
@@ -145,9 +124,7 @@ export class NapukettoDatabase {
         const key = { id: data.id, platform: data.platform };
         try {
             const existing = await db.get("channel", key, ["id"]);
-            if (existing.length > 0) {
-                return; // 已存在：koishi getChannel 必命中，无需写入
-            }
+            if (existing.length > 0 || !current()) return;
             try {
                 await db.create("channel", {
                     ...key,
@@ -176,7 +153,8 @@ export class NapukettoDatabase {
      * binding 主键冲突使输家事务回滚；回读命中赢家的 binding 即视为成功。绝不
      * upsert binding——那会把已有绑定改到新的 aid（覆盖 assignee 等历史数据）。
      */
-    private async runEnsureUser(data: EnsureUserData): Promise<void> {
+    private async runEnsureUser(data: EnsureUserData, current: IsCurrent): Promise<void> {
+        if (!current()) return;
         const db = this.ctx.database;
         if (db === undefined) {
             this.failures.report("user", data.platform, data.userId, MISSING_DATABASE);
@@ -185,89 +163,77 @@ export class NapukettoDatabase {
         const key = { platform: data.platform, pid: data.userId };
         try {
             const binding = await db.get("binding", key, ["aid"]);
-            if (binding.length > 0) {
-                return; // 已绑定：koishi getUser 必命中，无需写入
-            }
-            await this.createUserWithBinding(db, data);
+            if (binding.length > 0 || !current()) return;
+            await this.createUserWithBinding(db, data, current);
         } catch (error) {
+            if (error === STALE_PREHEAT) return;
             // 事务已回滚或并发输家：只要另一路径完成绑定，就按成功处理。
             if (await this.bindingExists(db, data)) return;
             this.failures.report("user", data.platform, data.userId, error);
         }
     }
 
-    /** 创建 user + binding；优先事务，数据库无事务能力时退化为原子 create + 补偿清理。 */
-    private async createUserWithBinding(db: Database, data: EnsureUserData): Promise<void> {
-        if (typeof db.transact !== "function") {
-            await this.createUserWithBindingFallback(db, data);
-            return;
-        }
+    /** 优先事务；无事务驱动共用相同的写入顺序与孤儿清理。 */
+    private async createUserWithBinding(
+        db: Database,
+        data: EnsureUserData,
+        current: IsCurrent,
+    ): Promise<void> {
         let createdUid: number | undefined;
+        const create = async (writer: Database) => {
+            if (!current()) return;
+            const user = await writer.create("user", {
+                authority: data.authority,
+                locales: [],
+                createdAt: new Date(),
+            });
+            const uid = readUserId(user);
+            if (uid === undefined) throw new Error("create user 未返回 id");
+            createdUid = uid;
+            // 已写入 user，直接返回会提交孤儿行；抛错触发回滚或补偿。
+            if (!current()) throw STALE_PREHEAT;
+            await writer.create("binding", {
+                aid: uid,
+                bid: uid,
+                pid: data.userId,
+                platform: data.platform,
+            });
+        };
+
         try {
+            if (typeof db.transact !== "function") {
+                await create(db);
+                return;
+            }
             await db.transact(async (tx) => {
-                // 事务内二次检查：同 key 队列只在进程内生效，跨进程要靠这里 + 主键冲突。
+                if (!current()) return;
+                // 同 key 队列只在进程内生效，事务内再检查跨进程抢建。
                 const binding = await tx.get(
                     "binding",
                     { platform: data.platform, pid: data.userId },
                     ["aid"],
                 );
                 if (binding.length > 0) return;
-                const user = await tx.create("user", {
-                    authority: data.authority,
-                    locales: [],
-                    createdAt: new Date(),
-                });
-                const uid = readUserId(user);
-                if (uid === undefined) throw new Error("create user 未返回 id");
-                createdUid = uid;
-                // create 而非 upsert：撞主键时回滚整个事务，绝不改写已有 binding.aid。
-                await tx.create("binding", {
-                    aid: uid,
-                    bid: uid,
-                    pid: data.userId,
-                    platform: data.platform,
-                });
+                await create(tx);
+                if (!current()) throw STALE_PREHEAT;
             });
         } catch (error) {
-            // 事务驱动应已回滚；若驱动未回滚（或 rollback 本身失败），补偿删除本次
-            // 创建且仍未绑定的 user，避免重试累积孤儿行。
-            if (createdUid !== undefined) {
-                await this.discardUnboundUser(db, createdUid);
-            }
-            throw error;
-        }
-    }
-
-    /** 无事务能力的等价路径：create user → create binding，失败时补偿删除孤儿 user。 */
-    private async createUserWithBindingFallback(db: Database, data: EnsureUserData): Promise<void> {
-        const user = await db.create("user", {
-            authority: data.authority,
-            locales: [],
-            createdAt: new Date(),
-        });
-        const uid = readUserId(user);
-        if (uid === undefined) throw new Error("create user 未返回 id");
-        try {
-            await db.create("binding", {
-                aid: uid,
-                bid: uid,
-                pid: data.userId,
-                platform: data.platform,
-            });
-        } catch (error) {
-            await this.discardUnboundUser(db, uid);
+            // 无事务或驱动回滚失败时，只清理本次创建且未绑定的用户。
+            if (createdUid !== undefined)
+                await this.discardUnboundUser(db, createdUid, data.platform);
             throw error;
         }
     }
 
     /** 仅当 user 未被任何 binding 引用时删除（事务/绑定失败后的补偿）。 */
-    private async discardUnboundUser(db: Database, uid: number): Promise<void> {
+    private async discardUnboundUser(db: Database, uid: number, platform: string): Promise<void> {
         try {
             const binding = await db.get("binding", { aid: uid }, ["aid"]);
             if (binding.length > 0) return;
             await db.remove("user", { id: uid });
-        } catch {
-            // 补偿清理失败不覆盖主失败；下一次预热会重新尝试。
+        } catch (error) {
+            // 换轮本身无需告警，但清理失败可能留下孤儿行，单独报告。
+            this.failures.report("user-cleanup", platform, String(uid), error);
         }
     }
 
@@ -288,7 +254,6 @@ export class NapukettoDatabase {
  * 职责：同 key 任务串行排队（前序失败不阻塞后续），异 key 并行；
  * 链尾完成后自动清理引用（防 Map 无限增长）。通用实现，与数据库无关。
  */
-/** per-key 串行队列（同 key 串行、异 key 并行）。 */
 export class SerialQueue {
     /** key → 当前链尾 promise。 */
     private readonly chains = new Map<string, Promise<void>>();

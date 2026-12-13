@@ -55,12 +55,13 @@ describe("SessionDispatcher", () => {
             autoAssign?: Computed<boolean>;
             autoAuthorize?: Computed<number>;
             getClient?: () => NapukettoIpcClient | null;
+            getLoginGeneration?: () => number;
         } = {},
     ) {
         const dispatch = vi.fn();
         const warn = vi.fn();
-        const ensureChannel = vi.fn(async () => {});
-        const ensureUser = vi.fn(async () => {});
+        const ensureChannel = vi.fn(async (_data: unknown, _current: () => boolean) => {});
+        const ensureUser = vi.fn(async (_data: unknown, _current: () => boolean) => {});
         const client = {} as NapukettoIpcClient;
         const dispatcher = new SessionDispatcher({
             bot: {
@@ -71,6 +72,7 @@ describe("SessionDispatcher", () => {
             database: { ensureChannel, ensureUser },
             autoAssign: options.autoAssign ?? true,
             autoAuthorize: options.autoAuthorize ?? 1,
+            getLoginGeneration: options.getLoginGeneration ?? (() => 1),
             getClient: options.getClient ?? (() => client),
         });
         return { dispatcher, dispatch, warn, ensureChannel, ensureUser, client };
@@ -118,17 +120,23 @@ describe("SessionDispatcher", () => {
     it("静态 autoAssign=true / autoAuthorize=1 → 预热 channel 与 user", async () => {
         const { dispatcher, dispatch, ensureChannel, ensureUser } = makeDispatcher();
         await dispatcher.dispatch(fields);
-        expect(ensureChannel).toHaveBeenCalledWith({
-            platform: "onebot",
-            id: "10001",
-            guildId: "10001",
-            assignee: "10001",
-        });
-        expect(ensureUser).toHaveBeenCalledWith({
-            platform: "onebot",
-            userId: "20001",
-            authority: 1,
-        });
+        expect(ensureChannel).toHaveBeenCalledWith(
+            {
+                platform: "onebot",
+                id: "10001",
+                guildId: "10001",
+                assignee: "10001",
+            },
+            expect.any(Function),
+        );
+        expect(ensureUser).toHaveBeenCalledWith(
+            {
+                platform: "onebot",
+                userId: "20001",
+                authority: 1,
+            },
+            expect.any(Function),
+        );
         expect(dispatch).toHaveBeenCalledOnce();
     });
 
@@ -136,11 +144,14 @@ describe("SessionDispatcher", () => {
         const { dispatcher, ensureChannel, ensureUser } = makeDispatcher({ autoAssign: false });
         await dispatcher.dispatch(fields);
         expect(ensureChannel).not.toHaveBeenCalled();
-        expect(ensureUser).toHaveBeenCalledWith({
-            platform: "onebot",
-            userId: "20001",
-            authority: 1,
-        });
+        expect(ensureUser).toHaveBeenCalledWith(
+            {
+                platform: "onebot",
+                userId: "20001",
+                authority: 1,
+            },
+            expect.any(Function),
+        );
     });
 
     it("静态 autoAuthorize=0 → 不预热 user（detached）", async () => {
@@ -180,12 +191,15 @@ describe("SessionDispatcher", () => {
         expect(autoAssign).toHaveBeenCalledWith(
             expect.objectContaining({ channelId: "10001", selfId: "10001" }),
         );
-        expect(ensureChannel).toHaveBeenCalledWith({
-            platform: "onebot",
-            id: "10001",
-            guildId: "10001",
-            assignee: "10001",
-        });
+        expect(ensureChannel).toHaveBeenCalledWith(
+            {
+                platform: "onebot",
+                id: "10001",
+                guildId: "10001",
+                assignee: "10001",
+            },
+            expect.any(Function),
+        );
     });
 
     it("动态 autoAuthorize（函数返回 0）→ 函数按真实 session 求值，不预热 user", async () => {
@@ -204,11 +218,14 @@ describe("SessionDispatcher", () => {
         const autoAuthorize = vi.fn((session: SessionLike) => (session.isDirect === true ? 0 : 3));
         const { dispatcher, ensureUser } = makeDispatcher({ autoAuthorize });
         await dispatcher.dispatch(fields);
-        expect(ensureUser).toHaveBeenCalledWith({
-            platform: "onebot",
-            userId: "20001",
-            authority: 3,
-        });
+        expect(ensureUser).toHaveBeenCalledWith(
+            {
+                platform: "onebot",
+                userId: "20001",
+                authority: 3,
+            },
+            expect.any(Function),
+        );
     });
 
     it("动态函数读取 user 等延迟字段 → 放弃预热，不写错误 assignment", async () => {
@@ -280,16 +297,22 @@ describe("SessionDispatcher", () => {
         };
         const { dispatcher, ensureChannel, ensureUser } = makeDispatcher();
         await dispatcher.dispatch(direct);
-        expect(ensureChannel).toHaveBeenCalledWith({
-            platform: "onebot",
-            id: "private:20001",
-            assignee: "10001",
-        });
-        expect(ensureUser).toHaveBeenCalledWith({
-            platform: "onebot",
-            userId: "20001",
-            authority: 1,
-        });
+        expect(ensureChannel).toHaveBeenCalledWith(
+            {
+                platform: "onebot",
+                id: "private:20001",
+                assignee: "10001",
+            },
+            expect.any(Function),
+        );
+        expect(ensureUser).toHaveBeenCalledWith(
+            {
+                platform: "onebot",
+                userId: "20001",
+                authority: 1,
+            },
+            expect.any(Function),
+        );
     });
 
     it("selfId 为空 → 不预热 channel（koishi 走 detached，不落库）", async () => {
@@ -304,6 +327,30 @@ describe("SessionDispatcher", () => {
         await dispatcher.dispatch({ ...fields, type: "notice" });
         expect(ensureChannel).not.toHaveBeenCalled();
         expect(ensureUser).not.toHaveBeenCalled();
+    });
+
+    it("同一 client 软重登 → 旧轮检查失效，停止后续预热和派发", async () => {
+        let generation = 1;
+        const { dispatcher, ensureChannel, ensureUser, dispatch } = makeDispatcher({
+            getLoginGeneration: () => generation,
+        });
+        const gate = Promise.withResolvers<void>();
+        ensureChannel.mockReturnValueOnce(gate.promise);
+        const pending = dispatcher.dispatch(fields);
+        const current = ensureChannel.mock.calls[0]?.[1];
+        expect(current?.()).toBe(true);
+        generation++;
+        expect(current?.()).toBe(false);
+        gate.resolve();
+        await expect(pending).resolves.toBe(false);
+        expect(ensureUser).not.toHaveBeenCalled();
+        expect(dispatch).not.toHaveBeenCalled();
+
+        await expect(dispatcher.dispatch(fields)).resolves.toBe(true);
+        const next = ensureChannel.mock.calls[1]?.[1];
+        expect(next?.()).toBe(true);
+        expect(ensureUser.mock.calls[0]?.[1]).toBe(next);
+        expect(dispatch).toHaveBeenCalledOnce();
     });
 
     it("预热期间 client 被替换 → 不派发", async () => {

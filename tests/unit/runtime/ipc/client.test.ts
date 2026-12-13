@@ -343,6 +343,15 @@ describe("NapukettoIpcClient 请求原子性", () => {
         client.close();
     });
 
+    it("控制写入重入关闭返回 false，主动关闭只通知一次", () => {
+        const onClose = vi.fn();
+        const transport = new ScriptedTransport(() => client.close());
+        const client = new NapukettoIpcClient(transport, { onClose });
+        expect(client.sendControl({ command: "status" })).toBe(false);
+        client.close();
+        expect(onClose).toHaveBeenCalledExactlyOnceWith(client);
+    });
+
     it("控制指令同步发送失败返回 false 并关闭通道", () => {
         const client = new NapukettoIpcClient(new ThrowingTransport());
         expect(client.sendControl({ command: "status" })).toBe(false);

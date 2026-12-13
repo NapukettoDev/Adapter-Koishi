@@ -56,8 +56,7 @@ export function mockH(): MockHFn {
             ...(children.length === 0 ? {} : { children }),
             // satorijs Element.toString：text 元素（attrs.content）返回纯文本；
             // 其他元素无 children 时自闭合（`<quote id="…"/>`），有 children 时
-            // 渲染 XML 标签（真实行为，2026-08-09 对齐——旧实现全部渲染标签
-            // 掩盖了 text 结构错误）。
+            // 渲染 XML 标签。
             toString: () => {
                 if (type === "text" && "content" in attrs) {
                     return escapeMarkup(attrs["content"] ?? "");

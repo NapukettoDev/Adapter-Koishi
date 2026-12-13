@@ -42,10 +42,11 @@ describe("NapukettoLoginState", () => {
         expect(machine.snapshot.qr).toMatchObject(QR);
 
         machine.onLogin("failed", undefined, "上一轮错误");
+        expect(machine.currentGeneration).toBe(1);
         machine.onQr(QR);
         expect(machine.snapshot.qr).toBeUndefined();
         machine.onReady();
-        expect(machine.snapshot).toEqual({ state: "logged_in", generation: 0 });
+        expect(machine.snapshot).toEqual({ state: "logged_in", generation: 1 });
     });
 
     it("快速登录直通：onLogin(logged_in) 不经过 waiting_scan", () => {
@@ -132,11 +133,11 @@ describe("NapukettoLoginState", () => {
         expect(machine.currentState).toBe("idle");
     });
 
-    it("rejectIdentity 清空身份并进入 failed（异步结果作废）", () => {
+    it("fail 清空身份并进入 failed（异步结果作废）", () => {
         const machine = new NapukettoLoginState();
         machine.onLogin("logged_in", { uin: "10001", uid: "u1", nick: "旧账号" });
         const generation = machine.currentGeneration;
-        machine.rejectIdentity("账号不一致");
+        machine.fail("账号不一致");
         expect(machine.currentGeneration).toBe(generation + 1);
         expect(machine.snapshot.self).toBeUndefined();
         expect(machine.currentState).toBe("failed");

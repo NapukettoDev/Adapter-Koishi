@@ -15,6 +15,7 @@ interface DispatchHost {
     autoAssign: Computed<boolean>;
     /** 原始 autoAuthorize 配置，语义同 autoAssign。 */
     autoAuthorize: Computed<number>;
+    getLoginGeneration(): number;
     getClient(): NapukettoIpcClient | null;
 }
 
@@ -27,11 +28,15 @@ export class SessionDispatcher {
      * 返回 false 表示这次会话没有真正进入 Koishi（子进程已退出/被替换），
      * 事件桥据此释放消息去重登记，允许软重登后的重放继续派发。
      */
-    async dispatch(fields: NapukettoSessionFields): Promise<boolean> {
+    dispatch(fields: NapukettoSessionFields): boolean | Promise<boolean> {
         const client = this.host.getClient();
         if (client === null) {
             return false;
         }
+        // 软重登会复用同一 IPC 连接。
+        const generation = this.host.getLoginGeneration();
+        const current = () =>
+            this.host.getClient() === client && this.host.getLoginGeneration() === generation;
         // 先建 session：动态 Computed 需要用真实 session 求值（见 policy.ts）。
         // session 字段在 dispatch 前不会变，求值结果与 Koishi 后续求值一致。
         const session = this.host.bot.session({
@@ -48,30 +53,36 @@ export class SessionDispatcher {
         applySessionFields(session, fields);
         // 预热避免 Koishi 并发创建同一 channel 或 binding 时触发唯一键冲突。
         // 预热失败只影响落库优化，不能阻断消息派发（见 docs/internals/bot.md）。
-        if (fields.type === "message") {
-            try {
-                await this.preheat(fields, session);
-            } catch (error) {
-                this.host.logger.warn("[napuketto] 会话预热失败（继续派发）: %o", error);
+        const deliver = () => {
+            if (!current()) {
+                return false;
             }
-        }
-        if (this.host.getClient() !== client) {
-            return false; // 预热期间子进程已退出或被替换
-        }
-        this.host.logger.info(
-            "[napuketto] dispatch: type=%s self=%s channel=%s user=%s isDirect=%s elements=%d",
-            fields.type,
-            fields.selfId,
-            fields.channelId ?? "?",
-            fields.userId ?? "?",
-            fields.isDirect,
-            fields.elements?.length ?? 0,
-        );
-        this.host.bot.dispatch(session);
-        return true;
+            this.host.logger.info(
+                "[napuketto] dispatch: type=%s self=%s channel=%s user=%s isDirect=%s elements=%d",
+                fields.type,
+                fields.selfId,
+                fields.channelId ?? "?",
+                fields.userId ?? "?",
+                fields.isDirect,
+                fields.elements?.length ?? 0,
+            );
+            this.host.bot.dispatch(session);
+            return true;
+        };
+        // 通知已同步派发时必须同步确认，否则同批 IPC 中的换轮会先清除其占位。
+        if (fields.type !== "message") return deliver();
+        return this.preheat(fields, session, current)
+            .catch((error: unknown) => {
+                this.host.logger.warn("[napuketto] 会话预热失败（继续派发）: %o", error);
+            })
+            .then(deliver);
     }
 
-    private async preheat(fields: NapukettoSessionFields, session: object): Promise<void> {
+    private async preheat(
+        fields: NapukettoSessionFields,
+        session: object,
+        current: () => boolean,
+    ): Promise<void> {
         // 动态 Computed 只在「仅读取不可变 session 字段」时可安全等价求值；读取
         // user/channel 等延迟字段、调用 session 方法或抛错时，policy.ts 返回
         // deferred，对应预热跳过，由 Koishi 在 dispatch 时按真实 session 求值。
@@ -83,13 +94,17 @@ export class SessionDispatcher {
             // koishi getChannel：assignee 为空串时返回 detached，不落库。
             fields.selfId !== ""
         ) {
-            await this.host.database.ensureChannel({
-                platform: fields.platform,
-                id: fields.channelId,
-                ...(fields.guildId !== undefined ? { guildId: fields.guildId } : {}),
-                assignee: fields.selfId,
-            });
+            await this.host.database.ensureChannel(
+                {
+                    platform: fields.platform,
+                    id: fields.channelId,
+                    ...(fields.guildId !== undefined ? { guildId: fields.guildId } : {}),
+                    assignee: fields.selfId,
+                },
+                current,
+            );
         }
+        if (!current()) return;
         const authorize = resolvePolicy(this.host.autoAuthorize, session, isAuthorizePolicy);
         if (
             authorize.kind === "resolved" &&
@@ -98,11 +113,14 @@ export class SessionDispatcher {
             fields.userId !== undefined &&
             fields.userId !== ""
         ) {
-            await this.host.database.ensureUser({
-                platform: fields.platform,
-                userId: fields.userId,
-                authority: authorize.value,
-            });
+            await this.host.database.ensureUser(
+                {
+                    platform: fields.platform,
+                    userId: fields.userId,
+                    authority: authorize.value,
+                },
+                current,
+            );
         }
     }
 }
@@ -165,7 +183,7 @@ export function applySessionFields(session: SessionLike, fields: NapukettoSessio
     if (fields.isDirect !== undefined) {
         session.isDirect = fields.isDirect;
     }
-    // 只设 elements：content 由 satorijs getter 派生（见文件头 ⚠️）
+    // 只设 elements：content 由 satorijs getter 派生
     if (fields.elements !== undefined) {
         session.elements = fields.elements;
     }

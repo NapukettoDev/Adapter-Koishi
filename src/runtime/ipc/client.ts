@@ -35,6 +35,8 @@ interface IpcClientOptions {
     onJunkLine?: () => void;
     /** 单条消息订阅者抛错时的诊断回调；不影响同类型其余订阅者。 */
     onHandlerError?: (error: unknown, type: IpcMessage["type"]) => void;
+    /** 通道关闭、请求清理完成后通知当前连接的所有者。 */
+    onClose?: (client: NapukettoIpcClient) => void;
 }
 
 /** 心跳采样：子进程发 ping → 自动回 pong。 */
@@ -74,6 +76,11 @@ export class NapukettoIpcClient {
     /** 最近收到子进程任何消息的时间戳（epoch ms），0 = 从未收到。 */
     get seenAt(): number {
         return this.lastSeenAt;
+    }
+
+    /** 入站仍有心跳时也要识别子进程不再读取 stdin 的情况。 */
+    get heartbeatReference(): number {
+        return Math.min(this.lastSeenAt, this.transport.blockedSince ?? Infinity);
     }
 
     /** 通道是否打开。 */
@@ -147,13 +154,13 @@ export class NapukettoIpcClient {
     }
 
     /**
-     * 发送控制指令（stop / restart / login）。
-     * 返回是否已提交给传输；编码或同步写入失败返回 false（发送失败会关闭通道）。
+     * 发送控制指令（stop / restart / login / status）。
+     * 只报告是否已提交，背压拒写、编码失败或同步断流返回 false。
      */
     sendControl(payload: IpcControlPayload): boolean {
         try {
             this.writeLine(this.encode({ v: IPC_VERSION, type: "control", payload }));
-            return true;
+            return !this.closed;
         } catch (error) {
             if (toIpcError(error).code === "IPC_SEND_FAILED") {
                 this.close();
@@ -205,6 +212,9 @@ export class NapukettoIpcClient {
         try {
             this.transport.write(line);
         } catch (error) {
+            if (error instanceof IpcError && error.code === "IPC_BACKPRESSURE") {
+                throw error;
+            }
             throw new IpcError(`IPC 消息发送失败: ${describeError(error)}`, "IPC_SEND_FAILED");
         }
     }
@@ -229,10 +239,12 @@ export class NapukettoIpcClient {
                 this.lastPingAt = Date.now();
                 try {
                     this.send({ v: IPC_VERSION, type: "pong" });
-                } catch {
-                    // 心跳应答失败视为通道不可用；关闭后由 driver 处理进程生命周期。
-                    this.close();
-                    return;
+                } catch (error) {
+                    // 背压期间跳过本次 pong，避免心跳在阻塞的 stdin 中积压。
+                    if (toIpcError(error).code !== "IPC_BACKPRESSURE") {
+                        this.close();
+                        return;
+                    }
                 }
                 break;
             case "pong":
@@ -252,8 +264,6 @@ export class NapukettoIpcClient {
         if (payload.ok) {
             this.pending.resolve(message.id, payload.value);
         } else {
-            // 诊断（2026-08-09）：错误消息带上 action 名，方便日志反查
-            // 是哪个动作失败（子进程完整堆栈见 boot 日志）。
             this.pending.reject(message.id, payload.error);
         }
     }
@@ -265,6 +275,7 @@ export class NapukettoIpcClient {
         this.closed = true;
         this.pending.rejectAll();
         this.handlers.clear();
+        this.options.onClose?.(this);
     }
 
     private dispatch(message: IpcMessage): void {

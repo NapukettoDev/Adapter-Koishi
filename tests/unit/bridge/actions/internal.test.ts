@@ -1,13 +1,21 @@
 /**
  * internal.test.ts：NapukettoInternal 单测（mock request 注入，docs/internals/actions.md）。
  *
- * 语音用例（2026-08-23）：sendMessage 里 audio → voice 后统一转 silk
+ * 语音用例：sendMessage 里 audio → voice 后统一转 silk
  * （mock @napuketto/media，真实文件头判断在 media.test.ts 覆盖）。
  */
 
-import { existsSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import {
+    existsSync,
+    mkdtempSync,
+    readdirSync,
+    readFileSync,
+    renameSync,
+    rmSync,
+    writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, extname, join } from "node:path";
+import { basename, dirname, extname, join, normalize } from "node:path";
 import { pathToFileURL } from "node:url";
 import { ElementType } from "@napuketto/kernel";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -98,17 +106,25 @@ describe("NapukettoInternal", () => {
         });
     });
 
-    it("sendMessage：IPC 消费时 SILK 存在，发送失败后清理并保留输入", async () => {
+    it("sendMessage：白名单语音只暂存一次，IPC 消费 SILK 后清理并保留输入", async () => {
         const source = join(dir, "voice.ogg");
         writeFileSync(source, "OggS");
         let silk = "";
+        let staged = "";
         encodePcmToSilkMock.mockImplementation(async (input: string) => {
+            staged = input;
             silk = input.replace(/\.ogg$/, ".silk");
             writeFileSync(silk, "silk");
             return silk;
         });
         const request = vi.fn<RequestFn>(async (_action, params) => {
-            expect(params?.["elements"]).toEqual([{ type: "voice", path: silk }]);
+            expect(dirname(staged)).not.toBe(dir);
+            expect(staged).toBe(normalize(staged));
+            expect(readdirSync(dirname(staged)).sort()).toEqual([basename(staged), basename(silk)]);
+            expect(readFileSync(staged, "utf8")).toBe("OggS");
+            expect(params?.["elements"]).toEqual([
+                { type: "voice", path: silk.replaceAll("\\", "/") },
+            ]);
             expect(existsSync(silk)).toBe(true);
             throw new Error("IPC failed");
         });
@@ -117,6 +133,7 @@ describe("NapukettoInternal", () => {
             "IPC failed",
         );
         expect(request).toHaveBeenCalledOnce();
+        expect(existsSync(dirname(staged))).toBe(false);
         expect(existsSync(silk)).toBe(false);
         expect(existsSync(source)).toBe(true);
     });
@@ -174,7 +191,7 @@ describe("NapukettoInternal", () => {
             await expect(
                 internal.sendMessage("123456", img("data:image/png;base64,YQ==")),
             ).rejects.toMatchObject({ code: "TIMEOUT" });
-            expect(dirname(dirname(staged))).toBe(outboundRoot);
+            expect(dirname(dirname(normalize(staged)))).toBe(outboundRoot);
             expect(readFileSync(staged, "utf8")).toBe("a");
             await vi.advanceTimersByTimeAsync(119_999);
             expect(existsSync(staged)).toBe(true);
@@ -236,7 +253,9 @@ describe("NapukettoInternal", () => {
     });
 
     it("消息动作使用登录 UID 寻址自聊", async () => {
-        const request = vi.fn<RequestFn>(async () => ({ msgId: "self-message" }));
+        const request = vi.fn<RequestFn>(async (action) =>
+            action === "msg.fetchMessages" ? [] : { msgId: "self-message" },
+        );
         const internal = new NapukettoInternal({
             request,
             h,
@@ -309,6 +328,45 @@ describe("NapukettoInternal", () => {
 });
 
 describe("getMessageList", () => {
+    it.each([null, undefined, "bad", { data: [] }])("拒绝非数组历史响应 %j", async (raw) => {
+        const { internal } = createInternal(async () => raw);
+        await expect(internal.getMessageList("123")).rejects.toMatchObject({
+            code: "INVALID_RESPONSE",
+        });
+    });
+
+    it("缺失 senderUid 和自身身份时不误认发送者", async () => {
+        const raw = {
+            ...makeRawMessage({ msgId: "anonymous" }),
+            senderUid: undefined,
+            senderUin: undefined,
+        };
+        const { internal } = createInternal(async () => [raw]);
+        const result = await internal.getMessageList("123");
+        expect(result.data).toHaveLength(1);
+        expect(result.data[0]?.user).toBeUndefined();
+    });
+
+    it("仅汇总坏记录条数，不计锚点与重复项", async () => {
+        const warn = vi.fn();
+        const valid = makeRawMessage({ msgId: "valid" });
+        const internal = new NapukettoInternal({
+            h,
+            logger: { warn },
+            request: async () => [
+                makeRawMessage({ msgId: "anchor" }),
+                valid,
+                valid,
+                null,
+                { msgId: "private" },
+            ],
+        });
+        const page = await internal.getMessageList("123", "anchor");
+        expect(page.data.map((message) => message.id)).toEqual(["valid"]);
+        expect(warn).toHaveBeenCalledExactlyOnceWith(expect.stringContaining("2 条"));
+        expect(warn.mock.calls.flat().join("")).not.toContain("private");
+    });
+
     it("将群聊历史转为 Koishi 消息，保留原始 ID、文本、引用和毫秒精度", async () => {
         const raw = makeRawMessage({
             msgId: "7483933495418198130",
@@ -474,7 +532,7 @@ describe("Koishi 消息边界和路由", () => {
                 onSent,
             ),
         ).rejects.toThrow("send failed");
-        expect(onSent).toHaveBeenCalledExactlyOnceWith("first");
+        expect(onSent).toHaveBeenCalledExactlyOnceWith("first", [{ type: "text", text: "first" }]);
         expect(request.mock.calls.map(([, params]) => params?.["elements"])).toEqual(
             ["first", "empty", "third"].map((text) => [{ type: "text", text }]),
         );

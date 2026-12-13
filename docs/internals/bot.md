@@ -115,9 +115,9 @@ optional：未启用数据库/控制台插件时插件仍要能跑（控制台�
 kernel / OB11 事件 → 事件桥产出 `NapukettoSessionFields` → `SessionDispatcher.dispatch(fields)`：
 
 1. `identityMismatch` 为真或 IPC 客户端未就绪 → 返回 `false`，不进入 Koishi。
-2. 普通消息按需调用 `preheat(fields)` 预热 channel / user（见下节），失败不阻断。
-3. `this.session({ type, subtype?, selfId, platform, timestamp, member? })`。
-4. `applySessionFields(session, fields)`（见 [事件桥](events.md#session-写入规则)）。
+2. 记录当前客户端和登录代次，使用 `this.session()` 创建会话。
+3. `applySessionFields(session, fields)`（见 [事件桥](events.md#session-写入规则)）。
+4. 普通消息按需预热 channel 和 user。每次等待后复核客户端和代次，换轮即跳过后续预热和派发。数据库串行任务开始时、查询返回后和创建记录前也复核代次。通知无需预热，派发与去重确认在同一调用栈内完成。
 5. 输出 info 级会话元数据和元素数量。消息正文、URL 与元素属性留在 session 中。
 6. `this.dispatch(session)` 后返回 `true`。`false` 让事件桥释放消息去重登记，允许软重登
    后的重放继续派发；预热期间客户端被替换同样返回 `false`。
@@ -179,7 +179,8 @@ detached 分支。
 
 **失败告警**：按「操作 + 平台 + 错误指纹」归并。首次失败保留完整错误对象（含堆栈），后续同因
 失败只计数；累计 50 次或冷却 60 秒后输出一次摘要。不同平台、不同错误类型/错误码各自成组；
-无错误码时按错误消息区分，不会因为某个组先告警而吞掉后续证据。
+无错误码时只按异常类型归类，错误正文不参与分组。每个根上下文最多保留 128 组，优先淘汰最久未使用的组，
+在收到告警时回收闲置 10 分钟的记录。
 
 `NapukettoDatabase` 构造时收 `ctx.root`：root 的 internal 一定含 database，且 `checkInject` 对 root
 放行，避免插件作用域访问服务时反复 emit warning。
@@ -191,9 +192,11 @@ detached 分支。
 - `prepare()`：channel 未带 `type` 时按 channelId 补（`private:` → DIRECT=1，否则 TEXT=0）；
   非私聊时 `guildId ??= channelId`。
 - `visit(element)`：把 h 实例收集到数组（text 内容在 `attrs.content`）。
-- `flush()` 调用 `bot.internal.sendMessage(channelId, children, guildId)`。每个有效消息 ID 各生成一次 `send` 事件并写入 `results`，空发送结果不生成事件。
+- 编码器创建时捕获登录代次，`flush()` 将其连同元素交给 `bot.internal.sendMessage`。每段确认后用该段的公开元素和 ID
+  构造独立的 `send` Session，事件与 `results` 均含该段的 `elements` 和 `content`。无有效 ID 时跳过，
+  后段失败不撤回已发事件。媒体成功时仅显示类别，下载失败时保留发给对方的占位文本。
 
-元素到 canonical 的转换复用 `src/bridge/actions/elements.ts` 的 `toCanonicalElements()`，不重复实现。
+消息分段复用 `src/bridge/actions/elements.ts` 的 `toCanonicalMessages()`，公开元素按[发送动作契约](actions.md)投影。
 
 ## 纯逻辑与单测边界
 
