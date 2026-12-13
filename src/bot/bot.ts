@@ -73,7 +73,6 @@ export class NapukettoBot extends Bot<SatoriContext, NapukettoBotConfig> {
         this.user.avatar = avatarUrl(selfId);
         this.login = createLoginState({
             logger,
-            getUser: () => (this.user ??= {} as Universal.User),
             getPanel: () => this.panel,
         });
         this.lifecycle = createLifecycle(this, dataRoot, {
@@ -101,6 +100,7 @@ export class NapukettoBot extends Bot<SatoriContext, NapukettoBotConfig> {
             config: this.config,
             dataRoot,
             getClient: () => this.lifecycle.client,
+            getLoginGeneration: () => this.lifecycle.loginGeneration,
             getSelfIdentity: () => this.login.snapshot.self,
             logger: { warn: (message) => logger.warn("[napuketto] %s", message) },
         });
@@ -201,11 +201,11 @@ export class NapukettoBot extends Bot<SatoriContext, NapukettoBotConfig> {
     }
 
     override async getFriendList(): Promise<Universal.List<Universal.Friend>> {
-        return toFriendList(await this.internal.getFriendList());
+        return toFriendList(await this.internal.getFriendList(), this.logger);
     }
 
     override async getGuildList(): Promise<Universal.List<Universal.Guild>> {
-        return toGuildList(await this.internal.getGroupList());
+        return toGuildList(await this.internal.getGroupList(), this.logger);
     }
 
     override async getGuild(guildId: string): Promise<Universal.Guild> {

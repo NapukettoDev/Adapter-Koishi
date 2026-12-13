@@ -3,7 +3,7 @@
  */
 import { PassThrough } from "node:stream";
 import { describe, expect, it, vi } from "vitest";
-import { NapukettoDriver } from "../../../../src/runtime/driver/driver.js";
+import { NapukettoDriver, sharedAccountOwners } from "../../../../src/runtime/driver/driver.js";
 import type { DriverLauncher } from "../../../../src/runtime/driver/types.js";
 import { createHarness, FakeChild, flush } from "../../../helpers/driver.js";
 import { ControlledWritable } from "../../../helpers/ipc.js";
@@ -102,18 +102,16 @@ describe("NapukettoDriver 重启", () => {
             expect(onIpcWriteError).toHaveBeenCalledExactlyOnceWith(error);
             expect(onExit).not.toHaveBeenCalled();
             expect(launch).toHaveBeenCalledTimes(1);
-            expect(child.signals).toEqual([]);
+            expect(child.signals).toEqual(["SIGTERM"]);
+            expect(driver.currentState).toBe("terminating");
 
-            const blocked = createHarness({}, { accountDir });
-            blocked.driver.start();
-            await flush();
-            expect(blocked.spawns).toHaveLength(0);
+            expect(() => sharedAccountOwners.claim(accountDir, driver)).toThrow("旧宿主");
 
             child.emitExit(1, null);
             expect(onExit).toHaveBeenCalledExactlyOnceWith({
                 code: 1,
                 signal: null,
-                reason: "crash",
+                reason: "stale",
             });
             expect(driver.currentState).toBe("restarting");
             await vi.advanceTimersByTimeAsync(100);
@@ -128,7 +126,7 @@ describe("NapukettoDriver 重启", () => {
         }
     });
 
-    it("崩溃 → 退避重启 → ready 重置计数", async () => {
+    it("崩溃 → 退避重启 → 连续就绪 30 秒才重置计数", async () => {
         vi.useFakeTimers();
         try {
             const onReady = vi.fn();
@@ -143,12 +141,64 @@ describe("NapukettoDriver 重启", () => {
             await vi.advanceTimersByTimeAsync(150);
             expect(spawns.length).toBe(2);
 
-            // 第 2 轮 ready → restartCount 重置 0
             emit("ready");
             await flush();
             expect(driver.currentState).toBe("ready");
+            await vi.advanceTimersByTimeAsync(29_999);
+            expect(driver.restartAttempts).toBe(1);
+            await vi.advanceTimersByTimeAsync(1);
             expect(driver.restartAttempts).toBe(0);
             void driver.stop();
+        } finally {
+            vi.useRealTimers();
+        }
+    });
+
+    it.each(["sessioning", "failed"] as const)(
+        "ready 被 %s 打断时不能清零重试次数",
+        async (phase) => {
+            vi.useFakeTimers();
+            try {
+                const { driver, spawns, emit } = createHarness();
+                driver.start();
+                await flush();
+                spawns[0]?.emitExit(1, null);
+                await vi.advanceTimersByTimeAsync(100);
+                emit("ready");
+                await vi.advanceTimersByTimeAsync(1000);
+                emit(phase);
+                await vi.advanceTimersByTimeAsync(29000);
+                expect(driver.restartAttempts).toBe(1);
+                if (phase === "sessioning") {
+                    emit("ready");
+                    await vi.advanceTimersByTimeAsync(29999);
+                    expect(driver.restartAttempts).toBe(1);
+                    await vi.advanceTimersByTimeAsync(1);
+                    expect(driver.restartAttempts).toBe(0);
+                }
+                void driver.stop();
+            } finally {
+                vi.useRealTimers();
+            }
+        },
+    );
+
+    it("短暂 ready 的连续崩溃耗尽额度，旧轮次计时不会复位新轮次", async () => {
+        vi.useFakeTimers();
+        try {
+            const { driver, spawns, emit } = createHarness();
+            driver.start();
+            await flush();
+            for (let i = 0; i <= 3; i++) {
+                emit("ready");
+                await vi.advanceTimersByTimeAsync(20_000);
+                spawns[i]?.emitExit(1, null);
+                await vi.advanceTimersByTimeAsync(100 * 2 ** i);
+            }
+            expect(spawns).toHaveLength(4);
+            expect(driver.currentState).toBe("failed");
+            expect(driver.restartAttempts).toBe(3);
+            expect(vi.getTimerCount()).toBe(0);
         } finally {
             vi.useRealTimers();
         }

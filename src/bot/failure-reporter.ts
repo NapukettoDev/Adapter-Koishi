@@ -3,7 +3,7 @@
  *
  * 失败按「操作 + 平台 + 错误指纹」归并：首次完整告警保留错误对象（含堆栈），
  * 后续同因失败只计数；达到重复阈值或冷却时间后才再次输出摘要，避免刷屏。
- * 不同平台、不同错误码或不同错误消息各自成组，不会因某个组先告警而丢失证据。
+ * 正文可能含动态记录键，只用于诊断，不参与分组。
  */
 
 export interface FailureReporterOptions {
@@ -20,10 +20,13 @@ export interface FailureReporterOptions {
 interface FailureRecord {
     count: number;
     lastReportedAt: number;
+    lastSeenAt: number;
     /** 首次失败使用的记录键（保留原始证据）。 */
     sampleKey: string;
 }
 
+const MAX_RECORDS = 128;
+const IDLE_TTL_MS = 600_000;
 const DEFAULT_REPEAT_INTERVAL = 50;
 const DEFAULT_COOLDOWN_MS = 60_000;
 
@@ -35,15 +38,16 @@ function readErrorCode(error: unknown): string | undefined {
     return undefined;
 }
 
-/**
- * 错误指纹：有 code 时忽略消息（唯一键错误消息常带记录键，按 target 分裂会刷屏）；
- * 无 code 时用消息区分不同原因。
- */
 function fingerprint(error: unknown): string {
-    const name = error instanceof Error ? error.name : "unknown";
-    const code = readErrorCode(error);
-    if (code !== undefined) return `${name}:${code}`;
-    return `${name}:${error instanceof Error ? error.message : String(error)}`;
+    try {
+        const name =
+            error instanceof Error && typeof error.name === "string" ? error.name : "unknown";
+        const code = readErrorCode(error);
+        return `${name.slice(0, 64)}:${code?.slice(0, 64) ?? ""}`;
+    } catch {
+        // 数据库驱动提供的异常也可能通过 getter 暴露错误码。
+        return "unknown:";
+    }
 }
 
 /** 预热失败告警器（每个根上下文共享一份）。 */
@@ -65,12 +69,22 @@ export class PreheatFailureReporter {
     report(operation: string, platform: string, key: string, error: unknown): void {
         const signature = `${operation}\u0000${platform}\u0000${fingerprint(error)}`;
         const at = this.now();
+        // Map 按最近使用时间排序，只需检查最旧的一段，无需常驻清理计时器。
+        for (const [id, entry] of this.records) {
+            if (at - entry.lastSeenAt < IDLE_TTL_MS) break;
+            this.records.delete(id);
+        }
         const record = this.records.get(signature);
         if (record === undefined) {
+            if (this.records.size >= MAX_RECORDS) {
+                const oldest = this.records.keys().next();
+                if (!oldest.done) this.records.delete(oldest.value);
+            }
             this.records.set(signature, {
+                lastSeenAt: at,
                 count: 1,
                 lastReportedAt: at,
-                sampleKey: key,
+                sampleKey: key.slice(0, 128),
             });
             this.emit(
                 "[napuketto] %s 预热失败（%s:%s，首次）: %o",
@@ -81,6 +95,9 @@ export class PreheatFailureReporter {
             );
             return;
         }
+        record.lastSeenAt = at;
+        this.records.delete(signature);
+        this.records.set(signature, record);
         record.count += 1;
         const dueByCount = this.repeatInterval > 0 && record.count % this.repeatInterval === 0;
         const dueByTime = at - record.lastReportedAt >= this.cooldownMs;

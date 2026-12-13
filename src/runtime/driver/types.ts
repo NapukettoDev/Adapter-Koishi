@@ -45,7 +45,7 @@ export interface DriverLaunchResult {
     cleanup?: () => void;
 }
 
-/** 启动工厂（apply() 层用 launchSelfHost 组装；测试注入假 child）。异步：launchSelfHost 自 P2（2026-08-12）起为 async。 */
+/** Bot 装配的异步启动工厂，测试可注入假子进程。 */
 export type DriverLauncher = () => Promise<DriverLaunchResult>;
 
 /** 按账号目录登记的宿主。 */
@@ -71,7 +71,7 @@ export interface DriverOptions {
     accountOwners?: AccountOwners;
     /** 传输工厂（默认 ChildProcessIpcTransport，测试注入内存双端）。 */
     createTransport?: TransportFactory;
-    /** 事件回调（apply() 注入）。 */
+    /** 事件回调（Bot 注入）。 */
     events: DriverEvents;
     /** 重启策略。 */
     restart?: RestartPolicy;
@@ -94,7 +94,7 @@ export interface RestartPolicy {
     backoffFactor?: number;
 }
 
-/** 驱动事件回调（上层 apply() 注入）。 */
+/** 驱动事件回调（Bot 注入）。 */
 export interface DriverEvents {
     /** 引导状态（booting/dlopening/logging/sessioning/ready/failed）。 */
     onStatus?(status: IpcStatusPayload): void;
@@ -102,6 +102,8 @@ export interface DriverEvents {
     onLogin?(payload: IpcLoginPayload): void;
     /** 二维码数据（扫码登录展示）。 */
     onQr?(qr: QrCodeData): void;
+    /** 宿主 ready 后，业务层仍可能在异步确认身份。 */
+    canDispatch?(): boolean;
     /** kernel 事件转发（翻译层消费）。 */
     onEvent?(payload: IpcEventPayload): void;
     /** 新子进程开始订阅，或已就绪子进程开始软重登重装配。 */
@@ -121,6 +123,8 @@ export interface DriverEvents {
     onExit?(info: { code: number | null; signal: string | null; reason: ExitReason }): void;
     /** 驱动错误（spawn 失败、重启达上限等）。 */
     onError?(error: unknown): void;
+    /** 连接失联，旧宿主仍待确认退出。 */
+    onDisconnected?(): void;
     /** IPC stdin 写入故障诊断，进程生命周期由 driver 继续管理。 */
     onIpcWriteError?(error: Error): void;
     /** IPC 传输/客户端诊断（入站行超限、消息订阅者异常等）。 */

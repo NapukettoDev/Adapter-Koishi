@@ -42,7 +42,10 @@ runtime name 改成 `console.services.<serviceId>`，reggol 按名字查日志�
 INFO 诊断会一直刷屏。Provider 使用当前 Bot 注入的 logger，诊断日志为 debug 级。
 
 登录快照包含 `state`、`selfId`、`generation` 和状态文案。登录成功只交付对应账号的
-`self`，失败时才交付本次 `lastError`。扫码等待期间，`image` 是唯一一份 PNG data URI，
+`self`。登录推送和补查都由生命周期控制器先验证账号，视图回调仅记录状态并推送面板。
+失败时交付本次 `lastError`。错号拒绝或驱动停止重试时附带 `terminal: true`，退出后保留原因，
+面板提示检查配置并重新启用插件。可恢复的失败仍提供重登按钮。等待重启时显示 `idle`。
+扫码等待期间，`image` 是唯一一份 PNG data URI，
 `qrUrl` 是独立校验的 HTTP(S) 外链。图片校验 PNG 头和 Base64 格式，外链禁止携带 URL 用户信息。
 收到二维码时记录本地两分钟截止时间 `qrExpiresAt`，拉取和重复广播沿用同一个截止时间。
 截止后服务只交付过期时间，及时收到二维码的页面也会停止展示二维码和外链。

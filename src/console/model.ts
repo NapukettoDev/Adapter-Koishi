@@ -21,6 +21,8 @@ export interface LoginPanelPayload {
     self?: SelfInfo;
     /** 最近错误（failed 时）。 */
     lastError?: string;
+    /** 当前宿主无法继续登录。 */
+    terminal?: true;
 }
 
 /** 登录状态 → 面板人类可读文案。 */
@@ -88,6 +90,7 @@ export function toLoginPanelPayload(
             : {}),
         ...(state === "logged_in" && self?.uin === selfId ? { self } : {}),
         ...(state === "failed" && lastError !== undefined ? { lastError } : {}),
+        ...(state === "failed" && snapshot.terminal ? { terminal: true } : {}),
     };
 }
 

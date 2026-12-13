@@ -69,7 +69,7 @@ stop() ──▶ stopping ──退出或 5s 超时──▶ stopped ──start
   `start()` 复位重启计数并重新 spawn。`failed`、`stopping` 等状态不会被 `start()` 抢占。
 - **ready 幂等**：`control status` 会重播最近一条 status；已经 ready 时不会重复触发
   `onReady()`（避免重复 `online()` / `getLogin()`）。
-- **重启计数**：每次进入 ready 清零；达到 `restart.maxRetries`（默认 3）后置 `failed` 并
+- **重启计数**：连续 ready 30 秒后清零；达到 `restart.maxRetries`（默认 3）后置 `failed` 并
   `onError`。
 - **主动停止不再重启**：`stopping` 标志贯穿退出处理。
 
@@ -84,14 +84,16 @@ idle ──onLogin(waiting_scan)──▶ waiting_scan ──onLogin(scanned)─
   └──────────── onLogin(logged_in)（快速登录直通）──────────────────┴──▶ logged_in
 
 任意状态 ──onLogin(failed)──▶ failed（记录 lastError）
-任意状态 ──onExit()──────────▶ idle（清空 qr/self/lastError）
+主动停用 / 等待重启 ──▶ idle（清空 qr/self/lastError）
+错号 / 驱动停止重试 ──▶ failed（terminal，保留失败原因）
 ```
 
 - **快速登录**：子进程直接上报 `logged_in`，状态机不经过 `waiting_scan`。
 - **QR 缓冲**：`qr` 消息可能先于 `login(waiting_scan)` 到达；`onQr()` 立即记录并通知二维码变化，
   QR 已保存在快照中，状态迁移到 `waiting_scan` 时随状态一起可见。`waiting_scan` 期间收到新码会再次通知。
-- **onReady 兜底**：子进程 ready 代表登录已完成；若状态机尚未到 `logged_in`，补一次迁移。
-- `LoginSnapshot` 是控制台面板与控制台推送的唯一数据源：`state` / `qr` / `self` / `lastError`。
+- **登录发布**：`logged_in` 缺少 `selfInfo` 时等待 ready 补查。推送和补查都先核验配置账号，
+  再同步昵称、发布成功快照。Satori 的 `selfId` 与 `user.id` 联动，仅在构造时按配置初始化。
+- **终止失败**：`terminal` 表示本轮无法继续登录。退出回调不清除该失败原因，主动停用或新一轮启动才复位。
 
 ## 就绪处理与账号一致性
 
@@ -110,7 +112,7 @@ idle ──onLogin(waiting_scan)──▶ waiting_scan ──onLogin(scanned)─
 不一致时的处置见 `src/bot/lifecycle.ts`：
 
 - 置 `identityMismatch` 闸门；后续所有 kernel 消息**拒绝派发**，动作桥无 client。
-- 清空登录快照中的错误账号（`rejectIdentity`），不把上一轮身份留给后续事件。
+- 清空上一轮身份，错号不进入登录快照或 Bot 资料。
 - 输出可操作错误（把 `selfId` 改成实际 uin，或换回配置账号重新扫码）。
 - 停止 driver 并 `offline()`。
 
@@ -125,7 +127,7 @@ koishi 的受理人闸门（`channel.assignee !== session.selfId` 时静默 retu
 
 收到携带 `selfInfo` 的 `logged_in` 时，driver 事件层立即调用 `handleLoggedIn()` 校验账号并同步昵称。
 这覆盖了 `ready` 前拿到登录结果和 `ready` 后补到账号信息两种顺序。若登录事件先到，进行中的
-`login.getSelf` 结果会被代次自增作废，避免旧响应覆盖新身份。
+`login.getSelf` 结果会被代次自增作废，避免旧响应覆盖新身份。登录或引导失败也会撤销在途身份查询、丢弃暂存事件，迟到的成功响应不能重新打开动作和派发。
 
 ## 异常、重启与状态重同步
 
@@ -162,6 +164,7 @@ koishi 的受理人闸门（`channel.assignee !== session.selfId` 时静默 retu
 
 | 当前登录状态 | 操作 | 通道 |
 | :--- | :--- | :--- |
+| `failed` 且 `terminal` | 检查配置后重新启用插件 | 宿主已停止或正在停止，面板不再提供登录按钮 |
 | `idle` / `waiting_scan` / `scanned` | 重新登录 | `control login { uin }`，原地重登，不重启子进程 |
 | `logged_in` / `failed` | 重新登录 | 有连接时退出旧宿主，再启动新宿主尝试快速登录，失败时回退扫码 |
 | `idle` / `waiting_scan` / `scanned` | 扫码登录 | `control login { uin, qr: true }`，原地出码 / 切扫码流 |

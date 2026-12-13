@@ -1,18 +1,9 @@
-/**
- * internal.ts：NapukettoInternal——koishi bot.internal 封装（docs/internals/actions.md）。
- *
- * 对应 napcat 的 `internal._request` 传输抽象（§9.1）：koishi 动作 → IPC action
- * 请求 → 子进程 kernel API。request 回调由 apply() 层注入（client.request 绑定），
- * 单测用 mock request。
- *
- * koishi 主包不 import（单测崩溃，docs/guides/development.md 单测边界）：方法签名用宽松结构，
- * bot.ts（§6 第 6 步）挂载时与 koishi Internal 类型适配。
- */
-import { isRecord } from "@napuketto/kernel";
+/** 动作桥通过 Bot 注入的 IPC 请求访问子进程的 kernel 和 OB11 动作。 */
+import { type CanonicalElement, isRecord } from "@napuketto/kernel";
 import type { Universal } from "koishi";
 import { IpcError, nonBlank } from "../../shared.js";
 import { groupRequestResponse } from "../group-request.js";
-import { parseChannelId, recentHistory, toHistoryMessage } from "./codecs.js";
+import { parseChannelId, recentHistory } from "./codecs.js";
 import { toCanonicalMessages } from "./elements.js";
 import { prepareOutboundMedia } from "./media/prepare.js";
 import {
@@ -22,15 +13,31 @@ import {
     requireFirstPage,
     toOb11QqNumber,
 } from "./ob11-resources.js";
-import type { MessageListResponse, NapukettoInternalOptions } from "./types.js";
+import type { MessageListResponse, NapukettoInternalOptions, SentElement } from "./types.js";
 
 const DEFAULT_HISTORY_LIMIT = 20;
 // 将包含锚点和探测条目的 IPC count 限制在有符号 32 位整数范围内。
 const MAX_HISTORY_LIMIT = 2 ** 31 - 3;
 
+function publicElement(element: CanonicalElement): SentElement {
+    switch (element.type) {
+        case "text":
+        case "at":
+        case "face":
+        case "reply":
+            return element;
+        default:
+            return { type: "text", text: `[${element.type}]` };
+    }
+}
+
 /** koishi bot.internal 封装（动作方法签名对齐 koishi Internal 惯例）。 */
 export class NapukettoInternal {
     constructor(private readonly options: NapukettoInternalOptions) {}
+
+    get loginGeneration(): number | undefined {
+        return this.options.getLoginGeneration?.();
+    }
 
     private resolveMessagePeer(channelId: string, guildId?: string) {
         const peer = parseChannelId(channelId, guildId);
@@ -43,11 +50,11 @@ export class NapukettoInternal {
     }
 
     /**
-     * 统一动作调用（napcat internal._request 同构；IPC 动作请求）。
+     * 统一动作调用。
      *
      * 两个动作面（docs/internals/actions.md）：
      * - kernel 动作（点分命名）：`msg.sendMessage` 等，返回 kernel API 原始值；
-     * - OB11 动作（snake_case，2026-08-27 起）：`send_like` / `set_group_ban` /
+     * - OB11 动作（snake_case）：`send_like` / `set_group_ban` /
      *   `get_group_msg_history` 等已注册动作（含别名变体），参数与 OneBot 11
      *   规范一致，返回 OB11 标准信封 `{ status, retcode, data, message }`
      *   （retcode=0 / status="ok" 为成功，业务数据在 data）——例：
@@ -73,15 +80,28 @@ export class NapukettoInternal {
         channelId: string,
         content: unknown,
         guildId?: string,
-        onSent?: (id: string) => void,
+        onSent?: (id: string, elements: SentElement[]) => void,
+        generation = this.loginGeneration,
     ): Promise<string[]> {
         const peer = this.resolveMessagePeer(channelId, guildId);
         const ids: string[] = [];
+        const checkSession = () => {
+            if (this.loginGeneration !== generation) {
+                throw Object.assign(
+                    new IpcError("登录会话已更换，停止发送剩余消息", "SESSION_CHANGED"),
+                    {
+                        sentIds: ids,
+                    },
+                );
+            }
+        };
         for (const elements of toCanonicalMessages(content)) {
-            const id = await this.sendOne(peer, elements);
-            if (id !== undefined) {
-                ids.push(id);
-                onSent?.(id);
+            checkSession();
+            const sent = await this.sendOne(peer, elements, checkSession);
+            if (sent !== undefined) {
+                ids.push(sent.id);
+                // 从最终提交的分段提取正文，保留下载失败时真正发送的占位文本。
+                onSent?.(sent.id, sent.elements.map(publicElement));
             }
         }
         return ids;
@@ -89,16 +109,19 @@ export class NapukettoInternal {
 
     private async sendOne(
         peer: ReturnType<NapukettoInternal["resolveMessagePeer"]>,
-        elements: Parameters<typeof prepareOutboundMedia>[0],
-    ): Promise<string | undefined> {
+        elements: CanonicalElement[],
+        checkSession: () => void,
+    ): Promise<{ id: string; elements: CanonicalElement[] } | undefined> {
         const prepared = await prepareOutboundMedia(elements, this.options);
         let uncertain = false;
         try {
+            checkSession();
             const result = await this.options.request("msg.sendMessage", {
                 ...peer,
                 elements: prepared.elements,
             });
-            return isRecord(result) ? nonBlank(result["msgId"]) : undefined;
+            const id = isRecord(result) ? nonBlank(result["msgId"]) : undefined;
+            return id === undefined ? undefined : { id, elements: prepared.elements };
         } catch (error) {
             uncertain =
                 error instanceof IpcError &&
@@ -254,14 +277,11 @@ export class NapukettoInternal {
             count: limit + (anchor === undefined ? 1 : 2),
             ...(anchor === undefined ? {} : { msgId: anchor }),
         });
-        const messages = recentHistory(raw, anchor);
-        const page = messages.slice(0, limit);
-        const cursor = messages.length > limit ? page.at(-1)?.msgId : undefined;
         const channel: Universal.Channel = { id: channelId, type: peer.chatType === 2 ? 0 : 1 };
-        const self = this.options.getSelfIdentity?.();
-        const data = (order === "desc" ? page : page.reverse()).map((message) =>
-            toHistoryMessage(message, channel, h, self),
-        );
+        const messages = recentHistory(raw, anchor, channel, h, this.options);
+        const data = messages.slice(0, limit);
+        const cursor = messages.length > limit ? data.at(-1)?.id : undefined;
+        if (order !== "desc") data.reverse();
         return { data, ...(cursor === undefined ? {} : { prev: cursor, next: cursor }) };
     }
 

@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { IPC_VERSION, type IpcGroupRequest } from "../../src/runtime/ipc/index.js";
-import { makeRawMessage, mockH } from "../helpers/events.js";
+import { makeRawMessage } from "../helpers/events.js";
 import { SELF_ID, setupPanel, startBot } from "./harness.js";
 
 describe("Koishi 标准动作到子进程 IPC 的接线", () => {
@@ -77,48 +77,6 @@ describe("Koishi 标准动作到子进程 IPC 的接线", () => {
         });
     });
 
-    it("宿主没给消息 ID 时 Encoder 不发 send 事件", async () => {
-        const { bot, child } = await startReadyBot();
-        const { NapukettoMessageEncoder } = await import("../../src/bot/message.js");
-        const encoder = new NapukettoMessageEncoder(
-            bot as unknown as ConstructorParameters<typeof NapukettoMessageEncoder>[0],
-            groupId,
-        );
-        const text = (value: string) =>
-            mockH().text(value) as unknown as Parameters<typeof encoder.visit>[0];
-        const emitted = vi.fn();
-        const event = { message: { id: "" } };
-        const outgoing = {
-            app: { emit: emitted },
-            event,
-            set messageId(id: string) {
-                event.message.id = id;
-            },
-        };
-        vi.spyOn(bot, "session").mockReturnValue(
-            outgoing as unknown as ReturnType<typeof bot.session>,
-        );
-        // The harness mocks the Koishi base encoder, including its constructor state.
-        Object.assign(encoder, {
-            bot,
-            channelId: groupId,
-            session: { isDirect: false },
-            results: [],
-        });
-
-        child.actionResponses.set("msg.sendMessage", { msgId: "" });
-        await encoder.visit(text("未确认"));
-        await encoder.flush();
-        expect(emitted).not.toHaveBeenCalled();
-        expect(encoder.results).toEqual([]);
-
-        child.actionResponses.set("msg.sendMessage", { msgId: "confirmed" });
-        await encoder.visit(text("已确认"));
-        await encoder.flush();
-        expect(emitted).toHaveBeenCalledExactlyOnceWith(outgoing, "send", outgoing);
-        expect(encoder.results).toEqual([{ id: "confirmed" }]);
-    });
-
     it("读取用户资料或指定群内的用户，保留 QQ 号和昵称", async () => {
         const { bot, respond, expectAction } = await startReadyBot();
         respond("get_stranger_info", { user_id: user, nickname: "QQ 昵称" });
@@ -143,6 +101,27 @@ describe("Koishi 标准动作到子进程 IPC 的接线", () => {
         expectAction("get_group_member_list", { group_id: group });
         respond("get_group_member_list", []);
         await expect(bot.getGuildMemberList(groupId)).resolves.toEqual({ data: [] });
+    });
+
+    it("群、频道、好友与历史查询区分格式漂移和合法空数组", async () => {
+        const { bot, child } = await startReadyBot();
+        const actions = ["group.getGroupList", "friend.getFriendList", "msg.fetchMessages"];
+        for (const action of actions) child.actionResponses.set(action, { data: [] });
+        for (const query of [
+            () => bot.getGuildList(),
+            () => bot.getGuild(groupId),
+            () => bot.getChannel(groupId),
+            () => bot.getChannelList(groupId),
+            () => bot.getFriendList(),
+            () => bot.getMessageList(groupId),
+        ]) {
+            await expect(query()).rejects.toMatchObject({ code: "INVALID_RESPONSE" });
+        }
+        for (const action of actions) child.actionResponses.set(action, []);
+        await expect(bot.getGuildList()).resolves.toEqual({ data: [] });
+        await expect(bot.getFriendList()).resolves.toEqual({ data: [] });
+        await expect(bot.getMessageList(groupId)).resolves.toEqual({ data: [] });
+        await expect(bot.getGuild(groupId)).rejects.toMatchObject({ code: "NOT_FOUND" });
     });
 
     it("群频道查询只返回指定群的文本频道，缺失时报告 NOT_FOUND", async () => {

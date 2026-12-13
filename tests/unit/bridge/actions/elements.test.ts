@@ -85,7 +85,7 @@ describe("toCanonicalElements", () => {
             src: "file:///C:/Dev/QQBot-Dev/koishi-dev/data/redseries/redposter/e15-789.jpg",
         });
         // fileURLToPath 在 Windows 返回反斜杠，mediaElement 再规范化为正斜杠
-        // （NT rich media 契约，2026-08-09 redposter 实证）
+        // （NT rich media 契约）
         const expected = fileURLToPath(
             "file:///C:/Dev/QQBot-Dev/koishi-dev/data/redseries/redposter/e15-789.jpg",
         ).replace(/\\/g, "/");

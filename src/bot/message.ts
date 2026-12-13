@@ -1,24 +1,15 @@
-/**
- * message.ts：NapukettoMessageEncoder（docs/internals/bot.md）。
- *
- * koishi `Bot.createMessage` 用 `static MessageEncoder` 实例化 → `send(content)`
- * → `prepare()`（channel.type 补全）+ `render()`（逐个 `visit`）+ `flush()`。
- *
- * visit 收到的 element 是 h 实例（text 内容在 attrs.content，napcat 实证）——
- * 攒进数组，flush() 一次性 internal.sendMessage（元素 → canonical 转换复用
- * actions/elements.ts 的 toCanonicalElements 宽松结构）。
- *
- * 运行时 import koishi（MessageEncoder/h/Universal）——本文件不进单测。
- */
-import { type Bot, type Context, type h, MessageEncoder } from "koishi";
+/** Satori 编码器收集元素，由动作桥分段提交，按宿主确认结果逐条发布 send。 */
+import { type Bot, type Context, h, MessageEncoder } from "koishi";
 import type { NapukettoInternal } from "../bridge/actions/internal.js";
-import { PRIVATE_PREFIX } from "../shared.js";
+import { bindKoishiH, PRIVATE_PREFIX, toKoishiElements } from "../shared.js";
 
 /** 消息编码器：收集 koishi 元素 → flush 时经 internal.sendMessage 发送。 */
 export class NapukettoMessageEncoder<C extends Context = Context> extends MessageEncoder<
     C,
     Bot<C>
 > {
+    // render 和 before-send 都可能异步等待，不能等到 flush 才读取当前代次。
+    private readonly generation = (this.bot.internal as NapukettoInternal).loginGeneration;
     private readonly children: unknown[] = [];
 
     override async prepare(): Promise<void> {
@@ -33,7 +24,7 @@ export class NapukettoMessageEncoder<C extends Context = Context> extends Messag
         }
     }
 
-    /** 收集元素（h 实例；toCanonicalElements 宽松结构消费 attrs/children）。 */
+    /** 收集元素。 */
     override async visit(element: h): Promise<void> {
         this.children.push(element);
     }
@@ -45,20 +36,28 @@ export class NapukettoMessageEncoder<C extends Context = Context> extends Messag
         }
         const children = this.children.splice(0);
         const internal = this.bot.internal as NapukettoInternal;
-        await internal.sendMessage(this.channelId, children, this.session.guildId, (id) => {
-            const session = this.bot.session({ type: "send" });
-            session.content = "";
-            session.messageId = id;
-            session.userId = this.bot.selfId;
-            session.channelId = this.channelId;
-            if (this.session.guildId !== undefined) {
-                session.guildId = this.session.guildId;
-            }
-            session.isDirect = this.session.isDirect;
-            session.app.emit(session, "send", session);
-            if (session.event.message !== undefined) {
-                this.results.push(session.event.message);
-            }
-        });
+        await internal.sendMessage(
+            this.channelId,
+            children,
+            this.session.guildId,
+            (id, sent) => {
+                const elements = toKoishiElements(sent, bindKoishiH(h));
+                const session = this.bot.session({
+                    type: "send",
+                    message: { id, elements, content: elements.join("") },
+                });
+                session.userId = this.bot.selfId;
+                session.channelId = this.channelId;
+                if (this.session.guildId !== undefined) {
+                    session.guildId = this.session.guildId;
+                }
+                session.isDirect = this.session.isDirect;
+                session.app.emit(session, "send", session);
+                if (session.event.message !== undefined) {
+                    this.results.push(session.event.message);
+                }
+            },
+            this.generation,
+        );
     }
 }

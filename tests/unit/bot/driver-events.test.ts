@@ -3,7 +3,7 @@
  *
  * driver-events.ts 全 type-only import（Logger/DriverEvents 均 import type），
  * 运行时零 koishi 依赖——可直接单测。覆盖：onStatus 日志 / onLogin/onQr 转发 +
- * logged_in 补位校验触发（2026-09-10 补）/ onEvent 桥转发 + 日志 / onReady /
+ * logged_in 补位校验触发/ onEvent 桥转发 + 日志 / onReady /
  * onExit（主动断开不 offline，非主动 offline）/ onError（Error 直传、非 Error
  * 包装）/ onLog 日志。
  */
@@ -26,6 +26,8 @@ function createHost(overrides: { isDisconnected?: () => boolean; isCurrent?: () 
         login: login as unknown as DriverEventsHost["login"],
         bridge: bridge as unknown as DriverEventsHost["bridge"],
         isDisconnected: overrides.isDisconnected ?? (() => false),
+        hasFailed: () => false,
+        canDispatch: () => true,
         handleReady,
         handleLoginRestart: vi.fn(),
         clearClient,
@@ -44,24 +46,26 @@ describe("buildDriverEvents", () => {
         expect(logger.debug).toHaveBeenCalledWith("[napuketto] 引导阶段: %s", "booting");
     });
 
-    it("onLogin → login.onLogin 转发（state/selfInfo/message）", () => {
+    it("onLogin 只转发失败状态与原因，不透传未校验身份", () => {
         const { host, login } = createHost();
         const events = buildDriverEvents(host);
         const payload = {
-            state: "logged_in",
+            state: "failed",
+            message: "登录超时",
             selfInfo: { uin: "1", uid: "u1", nick: "n" },
         } as const;
         events.onLogin?.(payload);
-        expect(login.onLogin).toHaveBeenCalledWith("logged_in", payload.selfInfo, undefined);
+        expect(login.onLogin).toHaveBeenCalledWith("failed", undefined, "登录超时");
     });
 
     it("onLogin logged_in 携带 selfInfo → onLoggedIn 补位校验转发（软重登换账号检测）", () => {
-        const { host, onLoggedIn } = createHost();
+        const { host, onLoggedIn, login } = createHost();
         const events = buildDriverEvents(host);
         const selfInfo = { uin: "1", uid: "u1", nick: "n" };
         events.onLogin?.({ state: "logged_in", selfInfo });
         expect(onLoggedIn).toHaveBeenCalledTimes(1);
         expect(onLoggedIn).toHaveBeenCalledWith(selfInfo);
+        expect(login.onLogin).not.toHaveBeenCalled();
     });
 
     it("onLogin 非 logged_in（waiting_scan）即使带 selfInfo 也不触发补位校验", () => {

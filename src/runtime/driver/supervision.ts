@@ -10,7 +10,7 @@ import type { DriverState, RestartPolicy } from "./types.js";
 
 /** 心跳采样源（driver 提供：客户端最近消息时间 + spawn 时间 + 当前状态）。 */
 export interface HeartbeatSource {
-    /** 最近收到子进程任何消息的时间戳（epoch ms），0 = 从未收到。 */
+    /** 最近入站与未排空写入开始时间的较早值，0 表示尚未收到消息。 */
     seenAt: () => number;
     /** 最近一次 spawn 的时间戳（epoch ms），0 = 未 spawn。 */
     spawnAt: () => number;
@@ -68,6 +68,9 @@ export class HeartbeatMonitor {
     }
 }
 
+const MAX_BACKOFF_MS = 300_000;
+const STABLE_READY_MS = 30_000;
+
 /** 默认重启策略。 */
 const DEFAULT_RESTART: Required<RestartPolicy> = {
     maxRetries: 3,
@@ -80,10 +83,10 @@ export function backoffDelay(
     attempt: number,
     baseMs: number,
     factor: number,
-    maxMs?: number,
+    maxMs = MAX_BACKOFF_MS,
 ): number {
     const delay = baseMs * factor ** Math.max(0, attempt - 1);
-    return maxMs !== undefined ? Math.min(delay, maxMs) : delay;
+    return Number.isFinite(delay) && delay > 0 ? Math.min(delay, maxMs) : maxMs;
 }
 
 export class RestartScheduler {
@@ -109,6 +112,16 @@ export class RestartScheduler {
 
     reset(): void {
         this.count = 0;
+    }
+
+    // 退避和稳定期不会重叠，离开 ready 时取消同一计时器。
+    markReady(): void {
+        if (this.count === 0) return;
+        this.cancel();
+        this.timer = setTimeout(() => {
+            this.timer = null;
+            this.reset();
+        }, STABLE_READY_MS);
     }
 
     schedule(spawn: () => void, attempt = this.count + 1): void {

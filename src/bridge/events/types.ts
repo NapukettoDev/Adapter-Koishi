@@ -2,7 +2,7 @@
  * types.ts：事件桥类型（docs/internals/events.md）。
  *
  * 事件桥做 kernel 事件 → koishi session 翻译。koishi Session 构造由
- * Bot.session(event) 完成（apply() 层注入 dispatch 回调），本层只产字段。
+ * Bot.session(event) 完成（Bot 层注入 dispatch 回调），本层只产字段。
  */
 import type { CanonicalElement } from "@napuketto/kernel";
 import type { Universal } from "koishi";
@@ -36,12 +36,12 @@ export interface NapukettoSessionFields {
 /** 事件桥诊断回调（error 可能来自转换、富化、订阅者或会话派发）。 */
 export type EventDiagnostic = (error: unknown, context: string) => void;
 
-/** 事件桥选项（apply() 层注入）。 */
+/** 事件桥选项（Bot 层注入）。 */
 export interface EventBridgeOptions {
     /**
      * dispatch 回调（koishi Bot.dispatch(session)）。
      * 返回 false 表示会话未真正进入 Koishi（如子进程已退出），事件桥不会提交
-     * 消息去重记录，允许软重登后的重放；返回 Promise 时异步失败会被统一收口。
+     * 消息或通知的去重记录，允许软重登后的重放；返回 Promise 时异步失败会被统一收口。
      * 其余返回值（含 undefined）按已送达处理，保持对旧实现的兼容。
      */
     dispatch: (session: NapukettoSessionFields) => unknown;
@@ -49,7 +49,7 @@ export interface EventBridgeOptions {
     selfId: () => string;
     selfUid?: () => string | undefined;
     ob11Actions?: boolean;
-    /** koishi h() 工厂（apply() 层传 bindKoishiH(h)）。 */
+    /** koishi h() 工厂（Bot 层传 bindKoishiH(h)）。 */
     h: HFn;
     /** 平台名（默认 "onebot"）。 */
     platform?: string;
@@ -80,14 +80,14 @@ export interface Ob11EventPayload {
 
 /** 事件桥（driver 事件源 → dispatch）。 */
 export interface EventBridge {
-    /** 处理一条 kernel 事件（apply() 层作为 DriverEvents.onEvent 注入）。 */
+    /** 处理一条 kernel 事件（Bot 层作为 DriverEvents.onEvent 注入）。 */
     handle(payload: IpcEventPayload): void;
     /**
      * 订阅原始 OB11 事件（service="ob11"，docs/internals/actions.md）。
      * 子进程 OB11 动作桥未装配（ob11Actions=false / 降级）时不会有事件到来。
-     * 返回退订函数。
+     * 不等待回调完成，异步拒绝与同步抛错均独立诊断。返回退订函数。
      */
-    onOb11(listener: (event: Ob11EventPayload) => void): () => void;
+    onOb11(listener: (event: Ob11EventPayload) => unknown): () => void;
     /**
      * 取消当前登录轮次的在途消息适配/派发与待派发队列。
      * 软重登、停止、退出和账号不一致拒绝上线时调用；取消后旧工作不会写入

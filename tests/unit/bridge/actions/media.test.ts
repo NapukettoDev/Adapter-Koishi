@@ -11,7 +11,9 @@ import { tmpdir } from "node:os";
 import { dirname, extname, join } from "node:path";
 import type { CanonicalElement } from "@napuketto/kernel";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { NapukettoInternal } from "../../../../src/bridge/actions/internal.js";
 import { prepareOutboundMedia } from "../../../../src/bridge/actions/media/prepare.js";
+import { IpcError } from "../../../../src/shared.js";
 
 const { encode, frame, videoInfo, publicDownload, compatibleDownload } = vi.hoisted(() => ({
     encode: vi.fn(),
@@ -68,7 +70,7 @@ describe("prepareOutboundMedia", () => {
         const result = await prepareOutboundMedia([{ type: "voice", path: silk }], {
             localFilePolicy: "legacy",
         });
-        expect(pathOf(result.elements[0])).toBe(silk);
+        expect(pathOf(result.elements[0])).toBe(silk.replaceAll("\\", "/"));
         expect(encode).not.toHaveBeenCalled();
         await result.cleanup();
         expect(readFileSync(silk, "utf8")).toBe(header);
@@ -119,7 +121,7 @@ describe("prepareOutboundMedia", () => {
             localFilePolicy: "legacy",
             logger: { warn },
         });
-        expect(pathOf(result.elements[0])).toBe(source);
+        expect(pathOf(result.elements[0])).toBe(source.replaceAll("\\", "/"));
         expect(warn).toHaveBeenCalledOnce();
         await result.cleanup();
         expect(existsSync(partial)).toBe(false);
@@ -244,9 +246,37 @@ describe("prepareOutboundMedia", () => {
         expect(readFileSync(pathOf(result.elements[0]), "utf8")).toBe("media");
         expect(result.elements[1]).toEqual({
             type: "text",
-            text: "[图片: https://media.example/other.png]",
+            text: "[图片下载失败]",
         });
         await result.cleanup();
+    });
+
+    it("远程媒体下载失败时，IPC 和告警均不暴露地址或原始错误", async () => {
+        const src = "https://user:secret@media.invalid/private/album?token=abc#fragment";
+        publicDownload.mockRejectedValue(new IpcError(src, "INVALID_STATE"));
+        const request = vi.fn(async () => ({ msgId: "sent" }));
+        const warn = vi.fn();
+        const internal = new NapukettoInternal({ request, logger: { warn } });
+        await internal.sendMessage("123456", [
+            { type: "img", attrs: { src } },
+            { type: "audio", attrs: { src } },
+            { type: "video", attrs: { src } },
+            { type: "text", attrs: { content: "文案" } },
+        ]);
+        expect(request).toHaveBeenCalledWith("msg.sendMessage", {
+            chatType: 2,
+            peerUin: "123456",
+            elements: [
+                { type: "text", text: "[图片下载失败]" },
+                { type: "text", text: "[语音下载失败]" },
+                { type: "text", text: "[视频下载失败]" },
+                { type: "text", text: "文案" },
+            ],
+        });
+        expect(warn).toHaveBeenCalledTimes(3);
+        for (const call of warn.mock.calls) {
+            expect(call).toEqual(["远程媒体下载失败（回退占位文本）：临时目录不可用"]);
+        }
     });
 
     it("本地视频抽帧后保留其他元素并清理缩略图", async () => {
@@ -264,13 +294,14 @@ describe("prepareOutboundMedia", () => {
         const [video, rest] = result.elements;
         expect(video).toMatchObject({
             type: "video",
-            path: source,
+            path: source.replaceAll("\\", "/"),
             width: 640,
             height: 360,
             durationSec: 3,
         });
         expect(rest).toBe(text);
         if (video?.type !== "video" || video.thumbPath === undefined) throw new Error("缺少缩略图");
+        expect(video.thumbPath).not.toContain("\\");
         expect(readFileSync(video.thumbPath, "utf8")).toBe("png");
         await result.cleanup();
         expect(existsSync(video.thumbPath)).toBe(false);

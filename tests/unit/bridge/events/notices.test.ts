@@ -144,18 +144,117 @@ function rawMembership(type: 1 | 3): IpcEventPayload {
 }
 
 function setup(ob11Actions = false) {
-    const dispatch = vi.fn<(fields: NapukettoSessionFields) => undefined>();
+    const dispatch = vi.fn<(fields: NapukettoSessionFields) => unknown>();
+    const onError = vi.fn();
     const bridge = new NapukettoEventBridge({
         dispatch,
         selfId: () => String(SELF),
         selfUid: () => "u_self",
         h: mockH(),
         ob11Actions,
+        onError,
     });
     const listener = vi.fn();
     const off = bridge.onOb11(listener);
-    return { bridge, dispatch, listener, off };
+    return { bridge, dispatch, listener, off, onError };
 }
+
+describe("通知派发确认", () => {
+    const payload = ob11(friendRequest);
+    it("同步拒派后立即允许重投，已送达记录跨轮保留", () => {
+        const { bridge, dispatch } = setup();
+        dispatch.mockReturnValueOnce(false).mockReturnValue(true);
+        bridge.handle(payload);
+        bridge.handle(payload);
+        expect(dispatch).toHaveBeenCalledTimes(2);
+        bridge.resetMessageBaseline();
+        bridge.handle(payload);
+        expect(dispatch).toHaveBeenCalledTimes(2);
+    });
+
+    it("在途通知满时拒绝新键，释放名额后允许重投", async () => {
+        const { bridge, dispatch, onError } = setup();
+        const pending = Promise.withResolvers<boolean>();
+        dispatch.mockReturnValue(pending.promise);
+        for (let index = 0; index < 4096; index++) {
+            bridge.handle(ob11({ ...friendRequest, flag: String(index) }));
+        }
+        bridge.handle(payload);
+        expect(dispatch).toHaveBeenCalledTimes(4096);
+        expect(onError).toHaveBeenCalledExactlyOnceWith(
+            expect.any(Error),
+            "通知派发已满（已丢弃）",
+        );
+        pending.resolve(true);
+        await flush();
+        bridge.handle(payload);
+        expect(dispatch).toHaveBeenCalledTimes(4097);
+    });
+
+    it.each([
+        ["拒派", (): boolean => false],
+        ["异步拒派", async (): Promise<boolean> => false],
+        [
+            "同步抛错",
+            () => {
+                throw new Error("派发失败");
+            },
+        ],
+        [
+            "异步拒绝",
+            async () => {
+                throw new Error("派发失败");
+            },
+        ],
+    ] as const)("%s 释放请求占位，重放成功后才去重", async (_reason, first) => {
+        const { bridge, dispatch, listener } = setup();
+        dispatch.mockImplementationOnce(first).mockResolvedValue(true);
+        bridge.handle(payload);
+        await flush();
+        bridge.handle(payload);
+        bridge.handle(payload);
+        await flush();
+        bridge.handle(payload);
+        expect(dispatch).toHaveBeenCalledTimes(2);
+        expect(listener).toHaveBeenCalledTimes(4);
+    });
+
+    it("换轮立即释放占位，旧派发的完成不能提交或删除新占位", async () => {
+        const { bridge, dispatch } = setup();
+        const old = Promise.withResolvers<boolean>();
+        const current = Promise.withResolvers<boolean>();
+        dispatch.mockReturnValueOnce(old.promise).mockReturnValueOnce(current.promise);
+        bridge.handle(payload);
+        bridge.handle(payload);
+        expect(dispatch).toHaveBeenCalledOnce();
+        bridge.resetMessageBaseline();
+        bridge.handle(payload);
+        expect(dispatch).toHaveBeenCalledTimes(2);
+        old.resolve(true);
+        await flush();
+        bridge.handle(payload);
+        expect(dispatch).toHaveBeenCalledTimes(2);
+        current.resolve(false);
+        await flush();
+        bridge.handle(payload);
+        expect(dispatch).toHaveBeenCalledTimes(3);
+    });
+
+    it("异步订阅者拒绝由诊断接收，不阻塞其余订阅者和标准派发", async () => {
+        const { bridge, dispatch, onError } = setup();
+        const gate = Promise.withResolvers<void>();
+        bridge.onOb11(() => gate.promise);
+        const next = vi.fn();
+        bridge.onOb11(next);
+        bridge.handle(payload);
+        expect(next).toHaveBeenCalledWith(friendRequest);
+        expect(dispatch).toHaveBeenCalledOnce();
+        const error = new Error("异步订阅者异常");
+        gate.reject(error);
+        await flush();
+        expect(onError).toHaveBeenCalledExactlyOnceWith(error, "OB11 订阅者异常（已隔离）");
+    });
+});
 
 describe("QQ 通知和请求", () => {
     it.each([

@@ -246,23 +246,25 @@ describe("NapukettoEventBridge（顺序、饱和与去重）", () => {
         await vi.waitFor(() => expect(dispatch).toHaveBeenCalledTimes(2));
     });
 
-    it("频道队列饱和：降级立即派发并告警，队列不无界增长", async () => {
+    it("频道饱和时不插队，拒绝后释放占位并允许重投", async () => {
         const { bridge, dispatch, onError } = makeBridge({ maxPendingPerChannel: 1 });
         const first = Promise.withResolvers<void>();
         dispatch.mockImplementationOnce(() => first.promise).mockResolvedValue(undefined);
         bridge.handle(recvPayload(message({ msgId: "first" })));
         bridge.handle(recvPayload(message({ msgId: "queued" })));
         bridge.handle(recvPayload(message({ msgId: "overflow" })));
-        // first 仍在等待派发；overflow 不等前序，立即送达。
-        await vi.waitFor(() => expect(dispatch).toHaveBeenCalledTimes(2));
+        await vi.waitFor(() => expect(dispatch).toHaveBeenCalledTimes(1));
         expect(dispatch.mock.calls[0]?.[0]).toMatchObject({ messageId: "first" });
-        expect(dispatch.mock.calls[1]?.[0]).toMatchObject({ messageId: "overflow" });
         expect(onError).toHaveBeenCalledWith(
             expect.objectContaining({ message: "频道消息队列已满" }),
-            "消息队列饱和（已立即派发，顺序降级）",
+            "消息队列饱和（累计拒绝 1 条）",
         );
         first.resolve();
+        await vi.waitFor(() => expect(dispatch).toHaveBeenCalledTimes(2));
+        expect(dispatch.mock.calls[1]?.[0]).toMatchObject({ messageId: "queued" });
+        bridge.handle(recvPayload(message({ msgId: "overflow" })));
         await vi.waitFor(() => expect(dispatch).toHaveBeenCalledTimes(3));
+        expect(dispatch.mock.calls[2]?.[0]).toMatchObject({ messageId: "overflow" });
     });
 
     it("同账号同频道的相同消息 ID 在窗口内只派发一次", async () => {

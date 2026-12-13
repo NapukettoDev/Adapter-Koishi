@@ -25,6 +25,24 @@ describe("backoffDelay", () => {
 });
 
 describe("RestartScheduler", () => {
+    it.each([1_000, Number.MAX_VALUE, Number.NaN])(
+        "生产调度对 %s 的长退避封顶",
+        async (backoffMs) => {
+            vi.useFakeTimers();
+            try {
+                const scheduler = new RestartScheduler({ backoffMs, backoffFactor: 10 });
+                const spawn = vi.fn();
+                scheduler.schedule(spawn, 8);
+                await vi.advanceTimersByTimeAsync(299_999);
+                expect(spawn).not.toHaveBeenCalled();
+                await vi.advanceTimersByTimeAsync(1);
+                expect(spawn).toHaveBeenCalledOnce();
+            } finally {
+                vi.useRealTimers();
+            }
+        },
+    );
+
     it("重复调度只保留最新计时器，不会 spawn 两次", async () => {
         vi.useFakeTimers();
         try {

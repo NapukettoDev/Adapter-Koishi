@@ -124,6 +124,18 @@ describe("Vue 登录面板", () => {
         expect(vi.getTimerCount()).toBe(0);
     });
 
+    it("失败终止时保留原因并提示重新启用，可恢复失败仍提供操作", async () => {
+        store[KEY] = { state: "failed", selfId: ACCOUNT, lastError: "账号不一致", terminal: true };
+        const panel = settings();
+        expect(panel.container.textContent).toContain("账号不一致");
+        expect(panel.container.textContent).toContain("重新启用插件");
+        expect(panel.container.querySelector(".spinner, button")).toBeNull();
+        store[KEY] = { state: "failed", selfId: ACCOUNT, lastError: "登录超时" };
+        await nextTick();
+        expect(panel.button("重新登录").disabled).toBe(false);
+        expect(panel.button("扫码登录").disabled).toBe(false);
+    });
+
     it("扫码刷新遇到快速成功时清理两个计时器，下一次重登可以执行", async () => {
         store[KEY] = qr();
         const panel = settings();

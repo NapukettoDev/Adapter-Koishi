@@ -3,10 +3,10 @@
 
   挂在插件详情页（client/index.ts 的 plugin-details slot）。数据源：
   - store['napuketto-login-<uin>']：后端 DataService 推送（状态 + 二维码）
-  - send('napuketto-login-<uin>/relogin')：触发重新登录（重启子进程登录流程）
+  - send('napuketto-login-<uin>/relogin')：触发重新登录（引导期原地重登，已登录或失败时重启宿主）
   - send('napuketto-login-<uin>/refresh-qr')：手动刷新二维码（IPC 直达，不重启子进程）
 
-  结构（2026-08-14 拆分）：QrCodePanel（waiting_scan：二维码 + 过期遮罩 + 操作）、
+  结构：QrCodePanel（waiting_scan：二维码 + 过期遮罩 + 操作）、
   StatusSection（idle/scanned/logged_in/failed：文案 + 重新登录）。本文件保留共享状态
   （store 读取、过期计时、刷新 loading）与状态分发。
 
@@ -36,6 +36,7 @@
           :message="data.message"
           :self="data.self"
           :last-error="data.lastError"
+          :terminal="data.terminal"
           :qr-loading="qrLoading"
           @relogin="runAction('relogin')"
           @qr-login="runAction('qr-login')"
@@ -72,6 +73,7 @@ interface LoginPanelData {
   qrExpiresAt?: number;
   self?: { nick: string; uin: string };
   lastError?: string;
+  terminal?: boolean;
 }
 
 const PLUGIN_NAME = 'koishi-plugin-adapter-napuketto';

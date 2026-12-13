@@ -543,6 +543,97 @@ describe("NapukettoDatabase user", () => {
     });
 });
 
+describe("NapukettoDatabase 登录轮次", () => {
+    const channel = { platform: "onebot", id: "g1", assignee: "old" };
+    const user = { platform: "onebot", userId: "u1", authority: 3 };
+
+    it("查询和同键排队期间换轮 → 跳过旧轮写入和排队的查询，新轮可正常预热", async () => {
+        const db = new FakeDatabase();
+        const database = new NapukettoDatabase(mockCtx({ database: db }));
+        const gate = Promise.withResolvers<Row[]>();
+        db.get.mockReturnValueOnce(gate.promise).mockReturnValueOnce(gate.promise);
+        let active = true;
+        const current = () => active;
+        const pending = [
+            database.ensureChannel(channel, current),
+            database.ensureChannel(channel, current),
+            database.ensureUser(user, current),
+            database.ensureUser(user, current),
+        ];
+        await flushMicrotasks();
+        expect(db.get).toHaveBeenCalledTimes(2);
+        active = false;
+        gate.resolve([]);
+        await Promise.all(pending);
+        expect(db.get).toHaveBeenCalledTimes(2);
+        expect(db.transact).not.toHaveBeenCalled();
+        expect(db.create).not.toHaveBeenCalled();
+
+        await database.ensureChannel({ ...channel, assignee: "new" });
+        await database.ensureUser({ ...user, authority: 1 });
+        expect(db.channels[0]?.assignee).toBe("new");
+        expect(db.users[0]?.authority).toBe(1);
+    });
+
+    it("事务内复查 binding 期间换轮 → 不创建 user", async () => {
+        const db = new FakeDatabase();
+        const database = new NapukettoDatabase(mockCtx({ database: db }));
+        const gate = Promise.withResolvers<Row[]>();
+        db.get.mockResolvedValueOnce([]).mockReturnValueOnce(gate.promise);
+        let active = true;
+        const pending = database.ensureUser(user, () => active);
+        await flushMicrotasks();
+        expect(db.get).toHaveBeenCalledTimes(2);
+        active = false;
+        gate.resolve([]);
+        await pending;
+        expect(db.create).not.toHaveBeenCalled();
+    });
+
+    it("换轮后补偿删除失败 → 单独报告清理错误", async () => {
+        const db = new FakeDatabase();
+        db.rollbackOnError = false;
+        const failure = new Error("remove failed");
+        db.remove.mockRejectedValueOnce(failure);
+        const warn = vi.fn();
+        const database = new NapukettoDatabase(mockCtx({ database: db, warn }));
+        await database.ensureUser(user, () => db.users.length === 0);
+        expect(warn).toHaveBeenCalledExactlyOnceWith(
+            expect.any(String),
+            "user-cleanup",
+            "onebot",
+            "1",
+            failure,
+        );
+    });
+
+    it.each([
+        { table: "user", transaction: true },
+        { table: "binding", transaction: true },
+        { table: "user", transaction: false },
+    ] as const)(
+        "写 $table 期间换轮（事务 $transaction）→ 回滚或补偿",
+        async ({ table, transaction }) => {
+            const db = new FakeDatabase();
+            if (!transaction) (db as unknown as { transact?: unknown }).transact = undefined;
+            const warn = vi.fn();
+            const database = new NapukettoDatabase(mockCtx({ database: db, warn }));
+            const release = db.setCreateGate(table);
+            let active = true;
+            const pending = database.ensureUser(user, () => active);
+            await flushMicrotasks();
+            expect(db.create).toHaveBeenLastCalledWith(table, expect.any(Object));
+            active = false;
+            release();
+            await pending;
+            expect(db.create).toHaveBeenCalledTimes(table === "user" ? 1 : 2);
+            expect(db.users).toHaveLength(0);
+            expect(db.bindings).toHaveLength(0);
+            expect(warn).not.toHaveBeenCalled();
+        },
+    );
+});
+
 describe("NapukettoDatabase degradation", () => {
     it("ctx.database 不可用 → channel/user 各自告警一次，重复同因不刷屏", async () => {
         const warn = vi.fn();
@@ -571,16 +662,16 @@ describe("NapukettoDatabase degradation", () => {
         expect(warn).toHaveBeenCalledTimes(1);
     });
 
-    it("不同故障原因各自保留一次完整告警", async () => {
+    it("不同故障类型各自保留一次完整告警", async () => {
         const warn = vi.fn();
         const db = new FakeDatabase();
-        let reason = "boom-1";
+        let reason = new Error("boom-1");
         db.beforeCreate = () => {
-            throw new Error(reason);
+            throw reason;
         };
         const database = new NapukettoDatabase(mockCtx({ database: db, warn }));
         await database.ensureChannel({ platform: "onebot", id: "g1" });
-        reason = "boom-2";
+        reason = new TypeError("boom-2");
         await database.ensureChannel({ platform: "onebot", id: "g2" });
         expect(warn).toHaveBeenCalledTimes(2);
     });

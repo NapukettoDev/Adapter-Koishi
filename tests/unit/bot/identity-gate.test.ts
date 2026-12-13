@@ -60,6 +60,7 @@ function setup() {
     const driver = {
         start: vi.fn(() => {}),
         stop,
+        resolveEvents: vi.fn(),
         restartLogin: vi.fn(() => true),
         currentState: "ready" as const,
         currentClient: client,

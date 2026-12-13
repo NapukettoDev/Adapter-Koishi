@@ -40,6 +40,56 @@ describe("Bot 启停生命周期", () => {
         expect(bot.status).toBe(1);
     });
 
+    it.each(["推送", "补查"])(
+        "错号%s在拒绝前后及宿主退出后均不改变 Satori 身份",
+        async (source) => {
+            const consoleHost = createConsole();
+            const { bot, provider } = setupPanel(SELF_ID, consoleHost);
+            await consoleHost.connect();
+            const child = await startBot(bot);
+            const identity = { selfId: SELF_ID, user: { id: SELF_ID } };
+            expect(bot).toMatchObject(identity);
+            if (source === "推送") {
+                child.ready("20002");
+            } else {
+                child.actionResponses.set("login.getSelf", { uin: "20002", nickname: "错号" });
+                child.login({ state: "logged_in" });
+                child.send({ v: IPC_VERSION, type: "status", payload: { phase: "ready" } });
+            }
+            await vi.advanceTimersByTimeAsync(0);
+            expect(bot).toMatchObject(identity);
+            expect(bot.user?.name).toBeUndefined();
+            expect(bot.online).not.toHaveBeenCalled();
+            expect(consoleHost.pushed.map((item) => item.state)).not.toContain("logged_in");
+            const failure = await provider?.get(false, {});
+            expect(failure).toMatchObject({
+                state: "failed",
+                terminal: true,
+                lastError: "账号不一致：配置 selfId=10001，实际登录 uin=20002",
+            });
+            expect(bot.error?.message).toBe(failure?.lastError);
+            child.emit("exit", 0, null);
+            await vi.advanceTimersByTimeAsync(90_000);
+            expect(bot).toMatchObject(identity);
+            expect(launch).toHaveBeenCalledOnce();
+            expect(await provider?.get(false, {})).toEqual(failure);
+            expect(consoleHost.pushed.at(-1)).toEqual(failure);
+            await bot.stop();
+            expect(await provider?.get(false, {})).toMatchObject({ state: "idle" });
+        },
+    );
+
+    it("启动失败没有待重启宿主时，面板提示终止且不泄露原始异常", async () => {
+        launch.mockRejectedValueOnce(new Error("private launch details"));
+        const { bot, provider } = setupPanel();
+        await bot.start();
+        await vi.advanceTimersByTimeAsync(0);
+        const payload = await provider?.get(false, {});
+        expect(payload).toMatchObject({ state: "failed", terminal: true });
+        expect(payload?.lastError).toContain("启动失败");
+        expect(payload?.lastError).not.toContain("private");
+    });
+
     it("错误账号拒绝上线后，再次 start 恢复正确账号", async () => {
         const { bot } = setupPanel();
         const first = await startBot(bot);
@@ -61,6 +111,7 @@ describe("Bot 启停生命周期", () => {
         second.ready(SELF_ID);
         await vi.advanceTimersByTimeAsync(0);
         expect(bot.online).toHaveBeenCalledOnce();
+        expect(bot.user).toMatchObject({ id: SELF_ID, name: selfInfo.nick });
         expect(bot["lifecycle"].client).not.toBeNull();
     });
 
@@ -328,16 +379,14 @@ describe("Bot 启停生命周期", () => {
             child.ready();
             await vi.advanceTimersByTimeAsync(0);
 
-            expect(bot.dispatch).toHaveBeenCalledExactlyOnceWith(
-                expect.objectContaining({
-                    messageId: "with-video",
-                    elements: [
-                        { type: "text", attrs: { content: "前缀" } },
-                        { type: "video", attrs: { src: "video.mp4" } },
-                        { type: "text", attrs: { content: "后缀" } },
-                    ],
-                }),
-            );
+            expect(bot.dispatch).toHaveBeenCalledOnce();
+            const session = vi.mocked(bot.dispatch).mock.calls[0]?.[0];
+            expect(session?.messageId).toBe("with-video");
+            expect(session?.elements?.map(({ type, attrs }) => ({ type, attrs }))).toEqual([
+                { type: "text", attrs: { content: "前缀" } },
+                { type: "video", attrs: { src: "video.mp4" } },
+                { type: "text", attrs: { content: "后缀" } },
+            ]);
         },
     );
 });

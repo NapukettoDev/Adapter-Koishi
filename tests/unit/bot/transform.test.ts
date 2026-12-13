@@ -4,19 +4,20 @@
  * transform.ts 仅 import type koishi + 共享常量（无 koishi 运行时）→ 可单测
  * （规避方式见 docs/guides/development.md 单测边界）。覆盖：好友/群/频道/登录信息映射 + 空值兜底。
  */
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
     resolveBotLogin,
     toDirectChannel,
     toFriendList,
     toGuildList,
     toTextChannel,
-    toUserFields,
 } from "../../../src/bot/transform.js";
 
 describe("toFriendList", () => {
-    it("undefined → 空列表", () => {
-        expect(toFriendList(undefined)).toEqual({ data: [] });
+    it.each([undefined, null, { data: [] }, "bad"])("拒绝非数组好友响应 %j", (raw) => {
+        expect(() => toFriendList(raw)).toThrow(
+            expect.objectContaining({ code: "INVALID_RESPONSE" }),
+        );
     });
 
     it("空数组 → 空列表", () => {
@@ -34,8 +35,7 @@ describe("toFriendList", () => {
         });
     });
 
-    it("好友备注优先，非数组及缺 UIN 条目保留空列表语义", () => {
-        expect(toFriendList({ data: [] })).toEqual({ data: [] });
+    it("好友备注优先，跳过缺 UIN 条目", () => {
         expect(
             toFriendList([
                 null,
@@ -59,8 +59,10 @@ describe("toFriendList", () => {
 });
 
 describe("toGuildList", () => {
-    it("undefined → 空列表", () => {
-        expect(toGuildList(undefined)).toEqual({ data: [] });
+    it.each([undefined, null, { data: [] }, "bad"])("拒绝非数组群响应 %j", (raw) => {
+        expect(() => toGuildList(raw)).toThrow(
+            expect.objectContaining({ code: "INVALID_RESPONSE" }),
+        );
     });
 
     it("正常数据映射 groupCode/groupName", () => {
@@ -69,11 +71,17 @@ describe("toGuildList", () => {
         });
     });
 
-    it("过滤无身份群条目，非数组时返回空列表", () => {
-        expect(toGuildList("bad")).toEqual({ data: [] });
-        expect(toGuildList([null, { groupCode: "" }, { groupCode: "888" }])).toEqual({
+    it("过滤无身份群条目，仅汇总条数", () => {
+        const warn = vi.fn();
+        expect(
+            toGuildList([null, { groupCode: "", groupName: "private" }, { groupCode: "888" }], {
+                warn,
+            }),
+        ).toEqual({
             data: [{ id: "888", name: "888" }],
         });
+        expect(warn).toHaveBeenCalledExactlyOnceWith(expect.stringContaining("2 条"));
+        expect(warn.mock.calls.flat().join("")).not.toContain("private");
     });
 
     it("缺 groupName → 用 groupCode 兜底", () => {
@@ -107,20 +115,19 @@ describe("toTextChannel", () => {
     });
 });
 
-describe("toUserFields", () => {
-    it("正常 uin/nick → id/name 字段", () => {
-        expect(toUserFields({ uin: "10001", nick: "小明" })).toEqual({
-            id: "10001",
-            name: "小明",
-        });
-    });
-
-    it("空串 uin/nick → 不产出字段（保留既有值语义）", () => {
-        expect(toUserFields({ uin: "", nick: "" })).toEqual({});
-    });
-
-    it("undefined 字段 → 不产出字段", () => {
-        expect(toUserFields({})).toEqual({});
+describe("resolveBotLogin 的昵称保护", () => {
+    it.each([
+        ["20002", "错号"],
+        ["10001", "  "],
+    ])("快照 %s 不覆盖当前资料", async (uin, nick) => {
+        const bot = {
+            selfId: "10001",
+            user: Object.freeze({ id: "10001", name: "原昵称" }),
+            toJSON: () => ({}),
+        } as unknown as Parameters<typeof resolveBotLogin>[0];
+        await resolveBotLogin(bot, { uin, uid: "uid", nick });
+        expect(bot.selfId).toBe("10001");
+        expect(bot.user).toEqual({ id: "10001", name: "原昵称" });
     });
 });
 
@@ -140,7 +147,7 @@ describe("resolveBotLogin", () => {
         const bot = makeBot(async () => ({ uin: "10001", nickname: "测试号" }));
         await resolveBotLogin(bot, undefined);
         expect(bot.selfId).toBe("10001");
-        expect(bot.user).toMatchObject({ id: "10001", name: "测试号" });
+        expect(bot.user).toEqual({ name: "测试号" });
     });
 
     it("异步查询返回时已换轮 → 丢弃结果，不写回旧账号", async () => {

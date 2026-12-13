@@ -1,5 +1,5 @@
 /**
- * media-download.test.ts：远程媒体下载单测（2026-09-08 T3）。
+ * media-download.test.ts：远程媒体下载单测。
  *
  * prepareOutboundMedia：URL → 本地临时文件替换、失败回退占位文本 + warn、
  * 大小上限（content-length 与流式累计双路径）、空 body、非 2xx、扩展名推断。
@@ -8,7 +8,7 @@
 import { existsSync } from "node:fs";
 import { readdir } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { basename, dirname } from "node:path";
+import { basename, dirname, normalize } from "node:path";
 import type { CanonicalElement } from "@napuketto/kernel";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { prepareOutboundMedia as prepare } from "../../../../src/bridge/actions/media/prepare.js";
@@ -84,7 +84,7 @@ describe("prepareOutboundMedia", () => {
             { logger: { warn } },
         );
         expect(result.elements).toEqual([
-            { type: "text", text: "[图片: https://x/1.png]" },
+            { type: "text", text: "[图片下载失败]" },
             { type: "text", text: "文案" },
         ]);
         expect(warn).toHaveBeenCalledTimes(1);
@@ -100,7 +100,7 @@ describe("prepareOutboundMedia", () => {
         const result = await prepareOutboundMedia([{ type: "voice", path: "https://x/1.ogg" }], {
             logger: { warn },
         });
-        expect(result.elements).toEqual([{ type: "text", text: "[语音: https://x/1.ogg]" }]);
+        expect(result.elements).toEqual([{ type: "text", text: "[语音下载失败]" }]);
         await result.cleanup();
     });
 
@@ -118,7 +118,7 @@ describe("prepareOutboundMedia", () => {
         const result = await prepareOutboundMedia([imageEl("https://x/big.png")], {
             maxBytes: 1024,
         });
-        expect(result.elements[0]).toEqual({ type: "text", text: "[图片: https://x/big.png]" });
+        expect(result.elements[0]).toEqual({ type: "text", text: "[图片下载失败]" });
         await result.cleanup();
     });
 
@@ -143,7 +143,7 @@ describe("prepareOutboundMedia", () => {
         );
         const [accepted, rejected] = result.elements;
         if (accepted?.type !== "image") throw new Error("缺少成功下载的图片");
-        expect(rejected).toEqual({ type: "text", text: "[图片: https://x/stream.png]" });
+        expect(rejected).toEqual({ type: "text", text: "[图片下载失败]" });
         const directory = dirname(accepted.path);
         expect(await readdir(directory)).toEqual([basename(accepted.path)]);
         await result.cleanup();
@@ -169,7 +169,7 @@ describe("prepareOutboundMedia", () => {
             vi.fn(async () => okResponse(new Uint8Array(0), "image/png")),
         );
         const result = await prepareOutboundMedia([imageEl("https://x/empty.png")]);
-        expect(result.elements[0]).toEqual({ type: "text", text: "[图片: https://x/empty.png]" });
+        expect(result.elements[0]).toEqual({ type: "text", text: "[图片下载失败]" });
         await result.cleanup();
     });
 
@@ -191,7 +191,7 @@ describe("prepareOutboundMedia", () => {
         const result = await prepareOutboundMedia([imageEl("https://x/no-ext/icon")]);
         const el = result.elements[0];
         if (el?.type === "image") {
-            expect(el.path).toContain(`${tmpdir()}`.slice(0, 3));
+            expect(dirname(dirname(normalize(el.path)))).toBe(tmpdir());
             expect(el.path.endsWith(".bin")).toBe(true);
         }
         await result.cleanup();

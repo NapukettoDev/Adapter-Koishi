@@ -52,7 +52,7 @@ export type HFn<Element = { type: string; attrs: Record<string, unknown>; toStri
 ) => Element;
 
 /**
- * koishi h() 工厂适配（apply() 层调用，绑定生产 h）。
+ * koishi h() 工厂适配（Bot 层调用，绑定生产 h）。
  *
  * h 可调用（Element 工厂），类型宽适配规避逆变检查（koishi h 的实际签名
  * 比 HFn 更复杂，cast 到最小面即可——运行时行为不变）。单测用 mockH()

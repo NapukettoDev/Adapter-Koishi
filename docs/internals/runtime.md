@@ -89,6 +89,7 @@ interface DriverOptions {
 | `onReady` | 每轮就绪（重播的 ready 被幂等守卫忽略）；上层在此校验身份后才更新 client 引用并 `online()` |
 | `onRelogin` | 已就绪宿主进入软重登 `sessioning`：上层清空旧身份、动作绑定与派发闸门 |
 | `onReassembled` | 软重登后的 `ready`：上层重新校验身份后再恢复动作与事件 |
+| `onDisconnected` | IPC 意外关闭或心跳失联，立即撤销业务绑定，宿主仍待退出 |
 | `onExit` | 子进程确认退出或启动失败（crash / stale / stop / spawn-error） |
 | `onError` | 启动失败、引导失败、发送信号失败、无法确认退出或重试达上限 |
 | `onIpcWriteError` | 每轮首个 stdin 写入故障，记录原始错误类别 |
@@ -112,20 +113,22 @@ spawn 流程：
 
 **心跳**（`HeartbeatMonitor`）：
 
-- 每 1s 读一次 `client.seenAt`（最近收到任何子进程消息的时间）。
-- 基准时间 = `seenAt > 0 ? seenAt : spawnAt`；超过 `heartbeatTimeoutMs`（默认 45s）判定失联。
-- 只在 `booting` / `ready` 状态判定。失联后断开业务 IPC 并发送 `SIGTERM`，确认退出后以
+- 每 1s 通过 `client.heartbeatReference` 检查收发进度。
+- 基准时间 = `seenAt > 0 ? seenAt : spawnAt`。若有未排空的写入，取该时间和写入开始时间中较早者，避免持续入站掩盖单向阻塞。超过 `heartbeatTimeoutMs`（默认 45s）判定失联。
+- 只在 `booting` / `ready` 状态判定。IPC 意外关闭时立即按失联处理。失联后撤销 Bot 在线状态、断开业务 IPC 并发送 `SIGTERM`（管道先于进程关闭时先等 100 ms 接收自然退出码），确认退出后以
   `reason: "stale"` 进入重启退避。
 - 子进程侧每 15s 发 `ping`，client 自动回 `pong`；因此正常空闲时 `seenAt` 持续前进。
 
 **状态重同步**（防“能收不能发”）：
 
-- `booting` 期间收到 `event` 时先暂存，再调用 `resyncStatus()`。每个子进程最多暂存最近 256 条事件。
-- `onReady` 完成客户端绑定和账号校验后，驱动按 IPC 到达顺序回放暂存事件。子进程退出或驱动停止时丢弃暂存事件。
+- `booting` 期间收到 `event` 时先暂存，再请求重播状态。每个子进程最多暂存最近 256 条事件。
+- `ready` 只表示宿主已装配。身份补查期间继续使用同一有界缓冲，校验通过并上线后按 IPC 到达顺序回放，
+  标准派发和原始 OB11 订阅均受此限制。查询失败、换轮、退出和停止均丢弃暂存事件。
+  软重登装配期间忽略事件，新的 `ready` 到达后如需补查身份，同样有界暂存。
 - 事件桥在 IPC 订阅时记录历史积压基准，ready 后回放仍使用该基准。已就绪子进程进入软重登的
   `sessioning` 阶段时刷新基准，重复状态和 ready 回放不会刷新。见 [事件桥](events.md#kernel-事件入口)。
 - `booting` 期间每 20s 主动查询一次；离开 booting 停表。
-- `resyncStatus()` 发 `control status`，子进程重播最近一条 status；5s 节流防止事件风暴刷屏。
+- 引导期缓冲区发 `control status`，子进程重播最近一条 status；5s 节流防止事件风暴刷屏。
 - 重播的 ready 被 ready 幂等守卫吸收，不会重复触发 `onReady`。
 
 ## 重启与停止
@@ -135,7 +138,8 @@ spawn 流程：
 - 子进程崩溃或失联退出：`restartCount >= maxRetries` → `failed` + `onError`；否则
   `restarting`，等待 `backoffDelay(attempt)` 后再次 spawn。重复调度会先取消旧计时器，只保留
   最新一次，避免同一 driver 同时 spawn 两个宿主。
-- `restartCount` 在每次进入 ready 时清零。
+- 只有宿主连续处于 `ready` 30 秒才清零重试次数。软重登装配、登录失败、引导失败或离开 `ready` 即撤销该计时，短暂就绪仍计入连续崩溃。
+  指数退避最长 5 分钟，非有限计算结果也取上限，避免超过 Node 计时器范围后立即重试。
 - 主动停止清除重启计时器并停止心跳，先给可用 IPC 发送 `control stop`，等待 5s 后发送 `SIGTERM`。
   `SIGTERM` 发出后再等 5s，仍未退出则发 `SIGKILL`。异步启动期间收到停止请求时，拿到子进程后从
   `SIGTERM` 开始处理。已在终止的进程继续使用原有期限，停止请求取消后续重启。
@@ -194,11 +198,15 @@ spawn 流程：
   完整行解码，不会被截断。超限通过 `onOversizeLine` 上报 `IPC_LINE_TOO_LARGE`，driver 接 logger。
 - stdout 经过 `isNativeNoiseLine()` 过滤 wrapper 的原生噪音。不能解析的 IPC 行只报告丢弃事件。
   stderr 直接排空，每次连接至多报告一次输出提示。宿主的结构化 IPC 日志只转发级别摘要，避免自由文本携带凭据、消息或二维码。
-- 子进程 `close` 事件触发 transport 关闭；`stdin`/`stdout` 不是 pipe 时构造直接抛错。
+- 子进程 `close`、stdin 结束或关闭、stdout 结束、报错或关闭都会触发 transport 关闭；`stdin`/`stdout` 不是 pipe 时构造直接抛错。
+- `stdin.write()` 因背压返回 `false` 时，当前行已经提交，不重发。只要上一行仍占用 `writableLength`、流被 cork 或尚未 `drain`，
+  后续动作立即以 `IPC_BACKPRESSURE` 拒绝，控制指令返回 `false`，跳过本次心跳应答。
+  传输不另设队列，避免请求超时后才从 Node 缓冲写出。已提交给管道的动作无法通过本地超时撤回。引导期的状态重查仍按原周期进行。
 - stdin 写入前不可用、已提交的写入回调报错或 stdin 发出 `error` 时，传输立即幂等关闭。
   写入回调和 stdin 错误监听在传输提前关闭后仍处理已提交写入的错误。监听保留到 stdin 关闭，
   首个错误通过 bot logger 记录（例如 `EPIPE`，预检没有底层错误时用 `IPC_STDIN_UNAVAILABLE`）。
-- IPC 关闭后宿主仍由 driver 持有。退出、心跳失联、停止和重启沿用 driver 的进程确认流程。
+- 引导或就绪期间当前 IPC 关闭，driver 立即撤销业务可用性并进入终止流程。
+  宿主及账号目录仍由 driver 持有，确认退出后才能重启。停止、手动重启和退出清理不会重复触发终止。
 - `BaseLineTransport` 统一订阅管理与 `close()` 幂等；关闭时移除 stdout 分帧与 stderr 监听并
   丢弃未完成行。`MemoryLinePair` 是测试用内存双端。
 
@@ -211,11 +219,14 @@ spawn 流程：
 - 错误码：成功 `result` resolve；远端失败 reject 为
   `IpcError("动作 <name> 失败: <message>", code)`（code 是协议边界的宽松 string，不伪造成
   kernel 错误码）；超时 `TIMEOUT`；通道关闭 `CLOSED`；本地编码失败 `IPC_ENCODE_FAILED`；
-  出站单行超限 `IPC_LINE_TOO_LARGE`；在途容量满 `IPC_QUEUE_FULL`；同步写入抛错 `IPC_SEND_FAILED`。
-- 同步发送失败会关闭通道，其余在途请求以 `CLOSED` 结束；`sendControl` 返回是否已提交，
-  失败不抛错。响应在写入过程中同步到达（例如测试内存传输）仍能按 id 正确匹配。
+  出站单行超限 `IPC_LINE_TOO_LARGE`；在途容量满 `IPC_QUEUE_FULL`；背压拒写 `IPC_BACKPRESSURE`；
+  传输抛出其他写入异常且尚未关闭时为 `IPC_SEND_FAILED`。
+- 背压拒写保留通道和已有请求。同步写入故障会关闭通道，其余在途请求以 `CLOSED` 结束。
+  `sendControl` 只报告本次提交结果，写入期间同步关闭返回 `false`，失败不抛错。
+  返回 `true` 后仍可能发生异步写入错误。响应在写入过程中同步到达仍能按 id 正确匹配。
 - stdin 故障关闭通道时，所有在途请求立即以 `CLOSED` 结束，`driver.currentClient` 返回 `null`。
-- 迟到响应直接忽略（pending 已清理）。
+- 超时只回收 pending 和定时器，无法撤回已经交给流的字节。已提交动作超时或断流后执行结果未知，
+  不自动重试有副作用的动作，迟到响应直接忽略。
 - `on(type, handler)` 泛型收窄并返回退订函数；`result` 只用于 pending 匹配，不派发给事件订阅者。
   单个订阅者抛错会被隔离，经 `onHandlerError`（driver 接 `onIpcError` logger）诊断，其余订阅者
   和后续 IPC 行继续处理。

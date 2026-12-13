@@ -4,6 +4,7 @@ import type { NapukettoIpcClient } from "../ipc/index.js";
 import type { ChildProcessLike, DriverLaunchResult, ExitReason } from "./types.js";
 
 const EXIT_TIMEOUT_MS = 5_000;
+const PIPE_EXIT_GRACE_MS = 100;
 
 export interface HostProcess {
     child: ChildProcessLike;
@@ -107,6 +108,7 @@ export class HostTerminator {
         }
         this.deps.stopHeartbeat();
         const client = this.deps.getClient();
+        const pipeClosed = client?.alive === false;
         if ((reason === "stop" || reason === "restart") && client?.alive === true) {
             // 先设期限，控制指令可能导致子进程立即退出。
             host.timer = setTimeout(() => {
@@ -127,7 +129,15 @@ export class HostTerminator {
             }
         } else {
             this.deps.closeClient();
-            this.signalHost(host, "SIGTERM");
+            if (reason === "stale" && pipeClosed && this.deps.isCurrent(host)) {
+                // Windows 可能先报告 EOF，紧接着才给出配置错误退出码。此时抢先 kill 会掩盖原因。
+                host.timer = setTimeout(() => {
+                    delete host.timer;
+                    this.signalHost(host, "SIGTERM");
+                }, PIPE_EXIT_GRACE_MS);
+            } else {
+                this.signalHost(host, "SIGTERM");
+            }
         }
     }
 

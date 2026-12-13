@@ -1,18 +1,21 @@
 /**
- * driver-resync.test.ts：状态重同步单测（2026-09-06「能收不能发」事故自愈链路）。
+ * driver-resync.test.ts：状态重同步单测。
  *
  * 场景：ready 等关键 status 消息被子进程 stdout 并发写撕裂丢失——事件照常
  * 到达时需等客户端就绪才能派发。自愈链路：
  * 事件触发 / booting 定期（20s）→ control status 查询 → 子进程重播最近
  * status → 幂等守卫防重复 onReady。
  */
+import { PassThrough } from "node:stream";
 import { describe, expect, it, vi } from "vitest";
+import { NapukettoDriver } from "../../../../src/runtime/driver/driver.js";
 import {
     encodeIpcMessage,
     IPC_VERSION,
     type IpcMessage,
 } from "../../../../src/runtime/ipc/index.js";
-import { createHarness, type DriverHarness, flush } from "../../../helpers/driver.js";
+import { createHarness, type DriverHarness, FakeChild, flush } from "../../../helpers/driver.js";
+import { ControlledWritable } from "../../../helpers/ipc.js";
 
 /** 模拟子进程发事件消息（发给最近一次 spawn 的 client；不依赖 ready）。 */
 function emitEvent(harness: DriverHarness): void {
@@ -87,6 +90,61 @@ describe("NapukettoDriver 状态重同步", () => {
         emitEvent(harness);
         expect(controls).toHaveLength(0);
         void harness.driver.stop();
+    });
+
+    it("入站心跳持续到达也不能掩盖长期阻塞的写端", async () => {
+        vi.useFakeTimers();
+        const stdin = new ControlledWritable(65536);
+        const child = Object.assign(new FakeChild(), { stdin, stdout: new PassThrough() });
+        const driver = new NapukettoDriver({
+            launch: async () => ({ child }),
+            events: {},
+            heartbeatTimeoutMs: 2000,
+        });
+        try {
+            driver.start();
+            await flush();
+            for (let i = 0; i < 3; i++) {
+                child.stdout.write(encodeIpcMessage({ v: IPC_VERSION, type: "ping" }));
+                await vi.advanceTimersByTimeAsync(1000);
+            }
+            expect(stdin.written).toHaveLength(1);
+            expect(driver.currentState).toBe("terminating");
+            expect(child.signals).toEqual(["SIGTERM"]);
+        } finally {
+            const stopped = driver.stop();
+            child.emitExit(0, null);
+            await stopped;
+            stdin.destroy();
+            vi.useRealTimers();
+        }
+    });
+
+    it("booting 定时 status 遇到背压时跳过，排空后下一轮恢复", async () => {
+        vi.useFakeTimers();
+        const stdin = new ControlledWritable();
+        const child = Object.assign(new FakeChild(), { stdin, stdout: new PassThrough() });
+        const driver = new NapukettoDriver({ launch: async () => ({ child }), events: {} });
+        try {
+            driver.start();
+            await flush();
+            expect(driver.currentClient?.sendControl({ command: "login" })).toBe(true);
+            const bytes = stdin.writableLength;
+            await vi.advanceTimersByTimeAsync(20_000);
+            expect(stdin.writableLength).toBe(bytes);
+            expect(driver.currentState).toBe("booting");
+            stdin.completeWrite();
+            expect(stdin.written).toHaveLength(1);
+            await vi.advanceTimersByTimeAsync(20_000);
+            expect(stdin.written[1]).toContain('"status"');
+            stdin.completeWrite();
+        } finally {
+            const stopped = driver.stop();
+            child.emitExit(0, null);
+            await stopped;
+            stdin.destroy();
+            vi.useRealTimers();
+        }
     });
 
     it("booting 定期查询（20s）且 ready 后停表", async () => {

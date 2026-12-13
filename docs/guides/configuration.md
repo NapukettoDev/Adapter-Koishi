@@ -70,8 +70,8 @@ bots:
 | `localMediaRoots` | `string[]` | `[]` | OB11 IPC 与标准发送白名单模式允许的本地媒体目录 |
 | `diagnostics` | `boolean` | `false` | 允许受信任进程内插件经专用方法调用宿主诊断。父进程诊断环境变量不能启用该账号 |
 | `logLevel` | `debug` \| `info` \| `error` \| `silent` | `info` | 当前账号的 Bot 与宿主日志等级 |
-| `restart.maxRetries` | `number` | `3` | 子进程崩溃或失联时的最大重启次数，取 0 到 20 的整数，`0` 表示不重启 |
-| `restart.backoffMs` | `number` | `1000` | 首次退避基数（毫秒），至少 100，步进 100 |
+| `restart.maxRetries` | `number` | `3` | 子进程崩溃或失联时的最大重启次数，取 0 到 20 的整数，`0` 表示不重启，连续就绪 30 秒后恢复额度 |
+| `restart.backoffMs` | `number` | `1000` | 首次退避基数（毫秒），至少 100，步进 100，每次实际等待最多 5 分钟 |
 | `restart.backoffFactor` | `number` | `2` | 退避倍率，取 1 到 10，步进 0.5 |
 
 `schema` 定义在 `src/config.ts`。未显式给出的可选路径类配置由 launch 在每次 spawn 时解析；

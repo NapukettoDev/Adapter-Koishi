@@ -61,6 +61,18 @@ interface PreparedElement {
     bytes: number;
 }
 
+// 工作目录归属判断和转码依赖系统原生路径，发给 NT 时才转换 Windows 分隔符。
+function forIpc(element: MediaElement): MediaElement {
+    if (process.platform !== "win32") {
+        return element;
+    }
+    const path = element.path.replaceAll("\\", "/");
+    if (element.type === "video" && element.thumbPath !== undefined) {
+        return { ...element, path, thumbPath: element.thumbPath.replaceAll("\\", "/") };
+    }
+    return { ...element, path };
+}
+
 async function prepareElement(
     element: MediaElement,
     workspace: MediaWorkspace,
@@ -83,7 +95,7 @@ async function prepareElement(
         enriched.generated === undefined
             ? 0
             : await mediaSize(enriched.generated, remaining - bytes);
-    return { element: enriched.element, bytes: bytes + generated };
+    return { element: forIpc(enriched.element), bytes: bytes + generated };
 }
 
 export async function prepareOutboundMedia(

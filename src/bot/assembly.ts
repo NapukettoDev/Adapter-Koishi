@@ -6,7 +6,6 @@ import {
     type Context as KoishiContext,
     h as koishiH,
     type Logger,
-    type Universal,
 } from "koishi";
 import { NapukettoInternal } from "../bridge/actions/internal.js";
 import type { NapukettoInternalOptions } from "../bridge/actions/types.js";
@@ -25,34 +24,25 @@ import { NapukettoDatabase } from "./database.js";
 import { SessionDispatcher } from "./dispatcher.js";
 import { buildLaunch } from "./launch.js";
 import { BotLifecycleController } from "./lifecycle.js";
-import { syncUser, toUserFields } from "./transform.js";
+import { syncUser } from "./transform.js";
 
 /** 登录状态机装配依赖。 */
 export interface LoginStateHost {
     /** 日志对象。 */
     logger: Logger;
-    /** 可写 user 引用（状态变化时同步 id/name）。 */
-    getUser: () => Universal.User;
     /** 控制台面板引用（运行时求值——login 先于 panel 创建）。 */
     getPanel: () => NapukettoLoginPanel;
 }
 
-/** 装配登录状态机：状态变化 → user 同步 + 控制台面板推送。 */
+/** 视图只观察登录状态，账号校验和资料同步由生命周期控制器负责。 */
 export function createLoginState(host: LoginStateHost): NapukettoLoginState {
     return new NapukettoLoginState({
-        onStateChange: (state, self) => {
-            if (self !== undefined) {
-                Object.assign(host.getUser(), toUserFields({ uin: self.uin, nick: self.nick }));
-            }
+        onStateChange: (state) => {
             host.logger.debug("[napuketto] 登录状态: %s", state);
             host.getPanel().push();
         },
         onQrChange: (_qr) => {
             host.logger.debug("[napuketto] 二维码更新");
-            host.getPanel().push();
-        },
-        onError: () => {
-            host.logger.warn("[napuketto] 宿主报告登录失败");
             host.getPanel().push();
         },
     });
@@ -127,13 +117,13 @@ export interface BridgeHost {
     config: NapukettoBotConfig;
     dataRoot: string;
     /** 派发（预热 + session 组装 + dispatch）；false 表示未真正进入 Koishi。 */
-    dispatchSession: (session: NapukettoSessionFields) => Promise<boolean>;
+    dispatchSession: (session: NapukettoSessionFields) => boolean | Promise<boolean>;
 }
 
-/** 装配事件桥：kernel 事件 → koishi session（dispatch 异步化 + 预热不阻断）。 */
+/** 装配事件桥：kernel 事件 → koishi session。 */
 export function createBridge(host: BridgeHost): NapukettoEventBridge {
     return new NapukettoEventBridge({
-        // 事件桥同步接收事件，预热与派发由下游异步处理；Promise 拒绝由桥统一诊断。
+        // 事件桥同步接收事件，普通消息的预热由下游异步处理；Promise 拒绝由桥统一诊断。
         dispatch: (session) => host.dispatchSession(session),
         selfId: () => host.getLogin().snapshot.self?.uin ?? host.config.selfId,
         selfUid: () => host.getLogin().snapshot.self?.uid,
@@ -158,6 +148,7 @@ export interface InternalHost {
     dataRoot: string;
     /** 当前 IPC 客户端（null = 子进程未就绪，request 抛错）。 */
     getClient: () => NapukettoIpcClient | null;
+    getLoginGeneration: () => number;
     getSelfIdentity: NonNullable<NapukettoInternalOptions["getSelfIdentity"]>;
     /** 告警日志（远程媒体下载失败等；缺省静默）。 */
     logger?: { warn(message: string): void };
@@ -178,6 +169,7 @@ export function createInternal(host: InternalHost): NapukettoInternal {
         ...(host.config.localMediaRoots === undefined
             ? {}
             : { localMediaRoots: host.config.localMediaRoots }),
+        getLoginGeneration: host.getLoginGeneration,
         getSelfIdentity: host.getSelfIdentity,
         request: async (action, params) => {
             const client = host.getClient();
@@ -230,12 +222,13 @@ export function createDispatcher(
         ...resolveAssignPolicy(ctx),
         database: new NapukettoDatabase(ctx),
         getClient: () => lifecycle.dispatchClient,
+        getLoginGeneration: () => lifecycle.loginGeneration,
     });
 }
 
 type LifecycleBot = Pick<
     Bot,
-    "status" | "isActive" | "online" | "offline" | "getLogin" | "user" | "logger"
+    "status" | "isActive" | "online" | "offline" | "getLogin" | "user" | "selfId" | "logger"
 > & {
     config: NapukettoBotConfig;
 };
@@ -257,7 +250,7 @@ export function createLifecycle(
         bot,
         logger,
         getSelfId: () => bot.config.selfId,
-        syncUser: (user) => syncUser(bot, user),
+        syncUser: (user) => syncUser(bot, user.uin, user.nick),
         createDriver: (events, forceQr) =>
             createDriver(bot.config, dataRoot, logger, events, forceQr),
     });

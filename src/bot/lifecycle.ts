@@ -10,7 +10,7 @@ import { buildDriverEvents } from "./driver-events.js";
 
 type LifecycleDriver = Pick<
     NapukettoDriver,
-    "start" | "stop" | "restartLogin" | "currentState" | "currentClient"
+    "start" | "stop" | "restartLogin" | "resolveEvents" | "currentState" | "currentClient"
 >;
 
 interface LifecycleHost {
@@ -25,7 +25,7 @@ interface LifecycleHost {
         | "onQr"
         | "onExit"
         | "beginLoginRound"
-        | "rejectIdentity"
+        | "fail"
         | "currentGeneration"
     >;
     getBridge(): Pick<NapukettoEventBridge, "handle" | "resetMessageBaseline" | "cancelPending">;
@@ -37,7 +37,6 @@ interface LifecycleHost {
 
 export class BotLifecycleController {
     private clientRef: NapukettoIpcClient | null = null;
-    private announcedClient: NapukettoIpcClient | null = null;
     private readonly qrOnlyRef = { current: false };
     private driver: LifecycleDriver | null = null;
     private stopTask: Promise<void> | null = null;
@@ -121,6 +120,7 @@ export class BotLifecycleController {
             this.driver = driver;
             driver.start();
         } catch (error) {
+            this.host.login.onExit("宿主启动失败");
             this.host.bot.offline(error instanceof Error ? error : new Error(String(error)));
         }
     }
@@ -153,14 +153,14 @@ export class BotLifecycleController {
     }
 
     /** 关闭动作/派发闸门并作废在途身份查询（不改变登录状态机）。 */
-    private clearSessionClient(): void {
+    private clearSessionClient(keepReady = false): void {
         // 在途消息适配（含语音解码）与待派发队列绑定旧会话，必须立即取消；
         // 否则软重登/退出后仍可能把旧工作写进新一轮派发。
-        this.host.getBridge().cancelPending();
         this.clientRef = null;
-        this.announcedClient = null;
-        this.sessionReady = false;
+        if (!keepReady) this.sessionReady = false;
         this.verifySerial++;
+        this.driver?.resolveEvents(false);
+        this.host.getBridge().cancelPending();
     }
 
     private createDriver(round: number): LifecycleDriver {
@@ -169,6 +169,8 @@ export class BotLifecycleController {
                 logger: this.host.logger,
                 login: this.host.login,
                 bridge: this.host.getBridge(),
+                canDispatch: () => this.dispatchClient !== null,
+                hasFailed: () => this.driver?.currentState === "failed",
                 isDisconnected: () =>
                     this.host.bot.status === BOT_STATUS.DISCONNECT || this.identityMismatch,
                 handleReady: () => this.handleReady(),
@@ -193,7 +195,7 @@ export class BotLifecycleController {
      */
     private handleReady(): void {
         const driver = this.driver;
-        if (driver === null || driver.currentState !== "ready") {
+        if (this.identityMismatch || driver === null || driver.currentState !== "ready") {
             return;
         }
         const client = driver.currentClient;
@@ -201,6 +203,7 @@ export class BotLifecycleController {
             return;
         }
         this.sessionReady = true;
+        if (this.host.login.snapshot.state === "failed") return;
         const round = this.round;
         const generation = this.host.login.currentGeneration;
         const decision = evaluateIdentity(
@@ -220,7 +223,6 @@ export class BotLifecycleController {
 
     /** 软重登开始：旧客户端的动作与事件立即失效，等待新会话 ready。 */
     private beginLoginRound(): void {
-        this.clearSessionClient();
         this.identityMismatch = false;
         this.host.login.beginLoginRound();
         this.host.bot.status = BOT_STATUS.CONNECT;
@@ -228,11 +230,13 @@ export class BotLifecycleController {
 
     /** 账号信息和 ready 可能以不同顺序到达，收到账号信息时立即校验。 */
     private handleLoggedIn(self: NonNullable<IpcLoginPayload["selfInfo"]>): void {
+        if (this.identityMismatch || this.driver === null) return;
         const decision = evaluateIdentity(this.host.getSelfId(), self.uin);
         if (decision.kind === "verified") {
             // 登录事件已给出可信身份，进行中的 getSelf 补拉结果不再需要。
             this.verifySerial++;
-            this.host.syncUser({ uin: self.uin, nick: self.nick });
+            this.host.syncUser(self);
+            this.host.login.onLogin("logged_in", self);
             this.activateCurrent();
             return;
         }
@@ -261,19 +265,7 @@ export class BotLifecycleController {
                 this.rejectUnavailable("宿主未返回可用的登录身份");
                 return;
             }
-            const decision = evaluateIdentity(this.host.getSelfId(), self.uin);
-            if (decision.kind === "mismatch") {
-                // 不把查询到的错账号写入登录快照。
-                this.rejectMismatch(decision);
-                return;
-            }
-            if (decision.kind === "missing") {
-                this.rejectUnavailable("宿主返回的登录身份为空");
-                return;
-            }
-            this.host.login.onLogin("logged_in", self);
-            this.host.syncUser({ uin: self.uin, nick: self.nick });
-            this.activate(round, driver, client);
+            this.handleLoggedIn(self);
         } catch (error) {
             if (!this.isAttemptCurrent(serial, round, driver, client, generation)) {
                 return;
@@ -324,13 +316,11 @@ export class BotLifecycleController {
         ) {
             return;
         }
+        if (this.clientRef === client) return;
         this.clientRef = client;
         this.host.login.onReady();
-        if (this.announcedClient === client) {
-            return;
-        }
-        this.announcedClient = client;
         this.host.bot.online();
+        driver.resolveEvents(true);
         void this.host.bot.getLogin().catch((error) => {
             this.host.logger.warn("[napuketto] 拉取登录信息失败: %o", error);
         });
@@ -340,10 +330,8 @@ export class BotLifecycleController {
     private rejectUnavailable(message: string): void {
         // 会话装配本身已完成（ready），只是身份不可用；保留 sessionReady，
         // 让随后到达的 logged_in 仍能重新校验并上线。
-        this.clientRef = null;
-        this.announcedClient = null;
-        this.verifySerial++;
-        this.host.login.rejectIdentity(message);
+        this.clearSessionClient(true);
+        this.host.login.fail(message);
         this.host.logger.error(
             "[napuketto] 账号身份未确认：%s —— 已暂停上线与派发，请重新登录或检查插件配置的 selfId",
             message,
@@ -356,14 +344,13 @@ export class BotLifecycleController {
     /** 扫码账号可能与配置不同。拒绝错账号，避免写入错误的数据库指派和绑定。 */
     private rejectMismatch(decision: Extract<IdentityDecision, { kind: "mismatch" }>): void {
         this.clearSessionClient();
-        this.host.login.rejectIdentity(identityMismatchMessage(decision));
         rejectIdentityMismatch(decision, {
             onError: (message, ...args) => {
                 this.host.logger.error(message, ...args);
             },
-            setMismatch: () => {
+            setMismatch: (message) => {
                 this.identityMismatch = true;
-                this.clientRef = null;
+                this.host.login.fail(message, true);
             },
             stopDriver: () => {
                 void this.driver?.stop();
@@ -394,7 +381,6 @@ function parseSelfIdentity(raw: unknown): SelfInfo | null {
               : "";
     return { uin, uid, nick };
 }
-/** 扫码账号与配置不一致时，停止宿主并拒绝上线。 */
 
 /** 账号一致性判定结果（verified：放行上线；missing：身份不可用；mismatch：拒绝）。 */
 export type IdentityDecision =
@@ -432,7 +418,7 @@ export function evaluateIdentity(
 }
 
 /** 账号不一致的稳定错误文案（登录快照 lastError 与拒绝原因共用）。 */
-export function identityMismatchMessage(
+function identityMismatchMessage(
     decision: Extract<IdentityDecision, { kind: "mismatch" }>,
 ): string {
     return `账号不一致：配置 selfId=${decision.configSelfId}，实际登录 uin=${decision.actualUin}`;
@@ -443,32 +429,28 @@ export interface IdentityMismatchSink {
     /** logger.error：可操作提示（改 selfId 或换账号重扫）。 */
     onError: (message: string, ...args: unknown[]) => void;
     /** 置 identityMismatch 闸门（dispatch 拒派发 + onExit 判主动断开）。 */
-    setMismatch: () => void;
+    setMismatch: (message: string) => void;
     /** 停 driver 子进程。 */
     stopDriver: () => void;
     /** 拒绝上线（koishi Bot offline）。 */
     offline: (error: Error) => void;
 }
 
-/** 不一致处置：置闸门 → error 提示 → 停 driver → 拒绝上线（原 checkIdentity 顺序）。 */
+/** 不一致处置：置闸门 → error 提示 → 停 driver → 拒绝上线。 */
 export function rejectIdentityMismatch(
     decision: Extract<IdentityDecision, { kind: "mismatch" }>,
     sink: IdentityMismatchSink,
 ): void {
-    sink.setMismatch();
+    const message = identityMismatchMessage(decision);
+    sink.setMismatch(message);
     sink.onError(
-        "[napuketto] 账号不一致：配置 selfId=%s，实际登录 uin=%s —— 已拒绝上线，" +
+        "[napuketto] %s —— 已拒绝上线，" +
             "以免污染数据目录与 koishi 的 channel.assignee/binding（会导致群消息被" +
             "静默丢弃）。请把插件配置 selfId 改成 %s，或改用 %s 重新扫码登录。",
-        decision.configSelfId,
-        decision.actualUin,
+        message,
         decision.actualUin,
         decision.configSelfId,
     );
     sink.stopDriver();
-    sink.offline(
-        new Error(
-            `账号不一致：配置 selfId=${decision.configSelfId}，实际登录 uin=${decision.actualUin}`,
-        ),
-    );
+    sink.offline(new Error(message));
 }

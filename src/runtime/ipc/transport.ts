@@ -1,7 +1,7 @@
 /**
  * transport.ts：JSON 行传输抽象。
  *
- * 真实实现包装 ChildProcess stdio（stdout readline 收行 + stdin 发行）；
+ * 真实实现包装 ChildProcess stdio（stdout 增量分帧 + stdin 发行）；
  * 测试注入内存双端（MemoryLinePair，见 tests/helpers/ipc.ts）。
  */
 import type { ChildProcess } from "node:child_process";
@@ -39,7 +39,9 @@ export class SubscriberSet<T extends unknown[]> {
 
 /** JSON 行传输接口。 */
 export interface IpcLineTransport {
-    /** 发送一行（编码后的完整消息，含换行）。 */
+    /** 当前未排空写入的起始时间。 */
+    readonly blockedSince?: number | undefined;
+    /** 发送一行（编码后的完整消息，含换行）。同步拒写抛错，背压不关闭通道。 */
     write(line: string): void;
     /** 订阅收到的行。返回退订函数。 */
     onLine(callback: (line: string) => void): () => void;
@@ -109,6 +111,13 @@ export class ChildProcessIpcTransport extends BaseLineTransport {
     private readonly onStderr: (() => void) | undefined;
     private readonly onOversizeLine: ((error: IpcError) => void) | undefined;
     private writeFailed = false;
+    private lastWriteAt = 0;
+
+    get blockedSince(): number | undefined {
+        return this.stdin.writableLength > 0 || this.stdin.writableNeedDrain
+            ? this.lastWriteAt
+            : undefined;
+    }
 
     private readonly onStdoutLine = (line: string): void => {
         // 整行原生噪音静默丢弃，协议行撕裂留给客户端诊断。
@@ -123,6 +132,7 @@ export class ChildProcessIpcTransport extends BaseLineTransport {
 
     private readonly onStdoutEnd = (): void => {
         this.framer.end();
+        this.close();
     };
 
     private readonly onFramerOversize = (limitBytes: number): void => {
@@ -184,6 +194,10 @@ export class ChildProcessIpcTransport extends BaseLineTransport {
         });
         stdout.on("data", this.onStdoutData);
         stdout.on("end", this.onStdoutEnd);
+        stdout.once("close", this.onChildClose);
+        stdout.once("error", this.onChildClose);
+        stdin.once("finish", this.onChildClose);
+        stdin.once("close", this.onChildClose);
         // 排空 stderr 防止子进程阻塞。自由文本可能含凭据，不分帧也不转发。
         this.onStderr = options.onStderr;
         if (this.onStderr !== undefined) {
@@ -195,22 +209,35 @@ export class ChildProcessIpcTransport extends BaseLineTransport {
 
     write(line: string): void {
         if (this.closed) {
-            return;
+            throw new IpcError("IPC 通道已关闭", "CLOSED");
         }
         const { stdin } = this;
         if (!stdin.writable) {
-            this.handleWriteError(
-                stdin.errored ?? new IpcError("IPC stdin 不可写", "IPC_STDIN_UNAVAILABLE"),
-            );
-            return;
+            const error = new IpcError("IPC stdin 不可写", "IPC_STDIN_UNAVAILABLE");
+            this.handleWriteError(stdin.errored ?? error);
+            throw error;
         }
+        // 即使未达高水位，阻塞写入后追加的行也会留在 Node 内部队列，超时后无法撤回。
+        if (this.blockedSince !== undefined || stdin.writableCorked > 0) {
+            throw new IpcError("IPC stdin 背压，消息未提交", "IPC_BACKPRESSURE");
+        }
+        this.lastWriteAt = Date.now();
         stdin.write(line, this.handleWriteError);
+        // _write 同步回报失败时 errored 已可见，写回调和 error 事件可能要到下一拍。
+        if (stdin.errored !== null) {
+            this.handleWriteError(stdin.errored);
+            throw new IpcError("IPC stdin 写入失败", "IPC_SEND_FAILED");
+        }
     }
 
     protected override onClosed(): void {
         this.child.off("close", this.onChildClose);
         this.stdout.off("data", this.onStdoutData);
         this.stdout.off("end", this.onStdoutEnd);
+        this.stdout.off("close", this.onChildClose);
+        this.stdout.off("error", this.onChildClose);
+        this.stdin.off("finish", this.onChildClose);
+        this.stdin.off("close", this.onChildClose);
         this.stdout.pause();
         this.framer.reset();
         if (this.onStderr !== undefined) {

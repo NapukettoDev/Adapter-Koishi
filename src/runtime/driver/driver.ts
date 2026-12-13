@@ -50,7 +50,7 @@ export class NapukettoDriver {
         this.restart = new RestartScheduler(options.restart);
         this.heartbeat = new HeartbeatMonitor(
             {
-                seenAt: () => this.client?.seenAt ?? 0,
+                seenAt: () => this.client?.heartbeatReference ?? 0,
                 spawnAt: () => this.spawnAt,
                 state: () => this.state,
             },
@@ -59,7 +59,7 @@ export class NapukettoDriver {
                 timeoutMs: options.heartbeatTimeoutMs ?? 45_000,
                 onStale: () => {
                     if (this.host !== null) {
-                        this.terminator.begin(this.host, "stale");
+                        this.disconnect(this.host);
                     }
                 },
             },
@@ -87,6 +87,15 @@ export class NapukettoDriver {
         }
         if (this.state === "idle") {
             void this.spawnProcess("spawning");
+        }
+    }
+
+    /** 仅由当前登录轮次在身份检查结束后放行或丢弃缓冲。 */
+    resolveEvents(verified: boolean): void {
+        if (verified && this.state === "ready" && this.events.canDispatch?.()) {
+            this.resync.flush();
+        } else {
+            this.resync.discard();
         }
     }
 
@@ -169,6 +178,11 @@ export class NapukettoDriver {
         }
     }
 
+    private disconnect(host: HostProcess): void {
+        this.terminator.begin(host, "stale");
+        this.events.onDisconnected?.();
+    }
+
     private connect(host: HostProcess): void {
         connectHost(host, this.options, {
             onConnect: (client) => {
@@ -178,17 +192,37 @@ export class NapukettoDriver {
                 this.setState("booting");
                 this.heartbeat.start();
             },
+            onClose: (client) => {
+                // 主动停止和退出清理也会关闭 IPC，不能重复终止或覆盖退出原因。
+                if (
+                    this.host === host &&
+                    this.client === client &&
+                    (this.state === "booting" || this.state === "ready")
+                ) {
+                    this.disconnect(host);
+                }
+            },
             onTransportError: () => this.terminator.begin(host, "spawn-error"),
             isActive: (client) => this.currentClient === client,
             getState: () => this.state,
+            onUnready: () => this.restart.cancel(),
             onReady: () => {
-                this.restart.reset();
-                this.setState("ready");
-                this.events.onReady?.();
-                this.resync.flush();
+                this.restart.markReady();
+                if (this.state === "booting") {
+                    this.setState("ready");
+                    this.events.onReady?.();
+                } else {
+                    this.resync.open();
+                    this.events.onReassembled?.();
+                }
+                if (this.events.canDispatch?.() !== false) this.resync.flush();
             },
             onEvent: (payload) => {
-                if (!this.resync.enqueue(payload) && this.state === "ready") {
+                if (
+                    !this.resync.enqueue(payload) &&
+                    this.state === "ready" &&
+                    this.events.canDispatch?.() !== false
+                ) {
                     this.events.onEvent?.(payload);
                 }
             },
@@ -247,6 +281,7 @@ export class NapukettoDriver {
     }
 
     private setState(next: DriverState): void {
+        if (this.state === "ready") this.restart.cancel();
         this.state = next;
         this.resync.updateTimer();
     }

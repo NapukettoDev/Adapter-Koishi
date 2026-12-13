@@ -56,7 +56,7 @@ describe("PendingRequests", () => {
             const assertion = expect(promise).rejects.toMatchObject({
                 name: "IpcError",
                 code: "TIMEOUT",
-                message: "动作超时（1000ms）: sendMessage",
+                message: "动作超时（1000ms），执行结果未知: sendMessage",
             });
             vi.advanceTimersByTime(1_001);
             await assertion;
