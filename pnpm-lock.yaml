@@ -173,8 +173,8 @@ importers:
         specifier: 0.21.1
         version: 0.21.1
       '@napuketto/loader':
-        specifier: 0.22.1
-        version: 0.22.1
+        specifier: 0.22.2
+        version: 0.22.2
       '@napuketto/media':
         specifier: 0.7.3
         version: 0.7.3(supports-color@8.1.1)
@@ -442,8 +442,8 @@ packages:
     resolution: {integrity: sha512-M1oMLQYAnKDxXvOLptIxuUMuhPJyE54rA5tT/3oBP/u3uJSfKtuY6kdGwKEezUvTPyp3bTpE5zq9RjfQWJqUHA==}
     engines: {node: '>=24.11.0'}
 
-  '@napuketto/loader@0.22.1':
-    resolution: {integrity: sha512-yAqrA5ldRZAtTjhsKhkUzCZq2EU6jcC3HVIGRcNgkm6ykmU6/eOzYDGV7gafNor/ZT/EuNJLBn7OS7VI9OAnDw==}
+  '@napuketto/loader@0.22.2':
+    resolution: {integrity: sha512-H+EZJIpi6oV1Ts6TAZRp13AaqYWtISqna26OKC8HD8a/Bl1cN2b7ozLeFaBBdGVcaKi3AGXsVlNfJhVbVmUK+A==}
     engines: {node: '>=24.11.0'}
 
   '@napuketto/media@0.7.3':
@@ -2314,7 +2314,7 @@ snapshots:
       pino: 10.4.0
       smol-toml: 1.9.1
 
-  '@napuketto/loader@0.22.1':
+  '@napuketto/loader@0.22.2':
     dependencies:
       zod: 4.6.7
 
