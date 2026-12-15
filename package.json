@@ -73,7 +73,7 @@
     "dependencies": {
         "@napuketto/adapter": "0.29.1",
         "@napuketto/kernel": "0.21.1",
-        "@napuketto/loader": "0.22.1",
+        "@napuketto/loader": "0.22.2",
         "@napuketto/media": "0.7.3",
         "@napuketto/network": "0.7.4"
     },
