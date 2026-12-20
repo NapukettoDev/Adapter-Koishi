@@ -19,6 +19,8 @@ updates:
       ignore:
           # 这组由 sync-napuketto-deps.yml 整体更新。
           - dependency-name: "@napuketto/*"
+          # Biome 升级可能改变 formatter 规则，需手动连同代码格式化与 schema 一起更新。
+          - dependency-name: "@biomejs/biome"
       groups:
           koishi-host:
               patterns:
