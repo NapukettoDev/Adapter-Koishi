@@ -17,3 +17,5 @@ minimumReleaseAgeExclude:
     - "@napuketto/media"
     - "@napuketto/network"
     - "@kuro-bridge/*"
+    - "silkr"
+    - "@silkr/*"
