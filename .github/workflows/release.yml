@@ -69,9 +69,11 @@ jobs:
         outputs:
             publish: ${{ steps.check.outputs.publish }}
         steps:
-            - uses: actions/checkout@v7
+            - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+              with:
+                  persist-credentials: false
 
-            - uses: actions/setup-node@v7
+            - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
               with:
                   node-version: 24
 
@@ -106,13 +108,15 @@ jobs:
         permissions:
             contents: read # 本 job 不写仓库，发布权只在 publish 的 id-token
         steps:
-            - uses: actions/checkout@v7
+            - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+              with:
+                  persist-credentials: false
 
-            - uses: pnpm/action-setup@v6
+            - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
               with:
                   version: 12.4.1
 
-            - uses: actions/setup-node@v7
+            - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
               with:
                   node-version: 24
                   cache: pnpm
@@ -137,7 +141,7 @@ jobs:
               run: pnpm pack --out "$RUNNER_TEMP/release-package.tgz"
 
             # retention 必须长于「等人工审批」这段不可控时长（30 天 = 仓库默认）
-            - uses: actions/upload-artifact@v7
+            - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
               with:
                   name: release-package
                   path: ${{ runner.temp }}/release-package.tgz
@@ -157,7 +161,7 @@ jobs:
             contents: read
             id-token: write # OIDC：换包级短时 token + 自动 provenance
         steps:
-            - uses: actions/setup-node@v7
+            - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
               with:
                   node-version: 24
 
@@ -171,7 +175,7 @@ jobs:
             - name: 确认 npm 版本
               run: npm --version
 
-            - uses: actions/download-artifact@v8
+            - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
               with:
                   name: release-package
                   path: ${{ runner.temp }}
