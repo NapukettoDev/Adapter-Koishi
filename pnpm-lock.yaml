@@ -167,11 +167,11 @@ importers:
   .:
     dependencies:
       '@napuketto/adapter':
-        specifier: 1.0.0
-        version: 1.0.0(supports-color@8.1.1)
+        specifier: 1.0.1
+        version: 1.0.1(supports-color@8.1.1)
       '@napuketto/kernel':
-        specifier: 1.0.0
-        version: 1.0.0
+        specifier: 1.0.1
+        version: 1.0.1
       '@napuketto/loader':
         specifier: 1.0.0
         version: 1.0.0
@@ -434,12 +434,12 @@ packages:
   '@koishijs/utils@7.3.2':
     resolution: {integrity: sha512-x9kEB/nM6l+Uqtnaqqf/FyuOxcT7snp+zu0oTEgV8Z7aZ7eBfuf3Ac1CTAlaiyGPW1aOgXMUg7WL44yVIfRlOw==}
 
-  '@napuketto/adapter@1.0.0':
-    resolution: {integrity: sha512-QQKn2F2oPPDpKtomw+LT7wA5YB3qYmfzbXzyAJAgZJmoC1DbwmoAy4+Elrp52IWx8+mooOWA+jPKV+yEL5heww==}
+  '@napuketto/adapter@1.0.1':
+    resolution: {integrity: sha512-/aRL8mL3XMsIKtWGtPezlk+YAIGUn5SWarfIpvHatWIG2y0Q8FugLiVQdNxhDYEayABDF25LjeVu4P6aN5iTeQ==}
     engines: {node: '>=24.11.0'}
 
-  '@napuketto/kernel@1.0.0':
-    resolution: {integrity: sha512-Up4B1Ist/pNPFB9PllW59tvGKbeI7SfaxFgXneYL2T3gVp5izRW4qWeqdlqf5pd6UlSJkbHeixgKr6n26/OzAA==}
+  '@napuketto/kernel@1.0.1':
+    resolution: {integrity: sha512-8j2CZQZeeC+CAcWhFl5k0/i9+nPgTF8fCZZcA4CelIWccQBD9f/4E/xIfWMJs/8gvXoOrPmvYXRx0maENbTrgg==}
     engines: {node: '>=24.11.0'}
 
   '@napuketto/loader@1.0.0':
@@ -2438,9 +2438,9 @@ snapshots:
       cosmokit: 1.8.1
       inaba: 1.1.1
 
-  '@napuketto/adapter@1.0.0(supports-color@8.1.1)':
+  '@napuketto/adapter@1.0.1(supports-color@8.1.1)':
     dependencies:
-      '@napuketto/kernel': 1.0.0
+      '@napuketto/kernel': 1.0.1
       '@napuketto/media': 1.0.0(supports-color@8.1.1)
       '@napuketto/network': 1.0.0
       zod: 4.6.7
@@ -2449,7 +2449,7 @@ snapshots:
       - supports-color
       - utf-8-validate
 
-  '@napuketto/kernel@1.0.0':
+  '@napuketto/kernel@1.0.1':
     dependencies:
       pino: 10.4.0
       smol-toml: 1.9.1
