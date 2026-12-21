@@ -71,8 +71,8 @@
         "test:coverage": "vitest run --coverage"
     },
     "dependencies": {
-        "@napuketto/adapter": "1.0.0",
-        "@napuketto/kernel": "1.0.0",
+        "@napuketto/adapter": "1.0.1",
+        "@napuketto/kernel": "1.0.1",
         "@napuketto/loader": "1.0.0",
         "@napuketto/media": "1.0.0",
         "@napuketto/network": "1.0.0"
