@@ -167,8 +167,8 @@ importers:
   .:
     dependencies:
       '@napuketto/adapter':
-        specifier: 1.0.1
-        version: 1.0.1(supports-color@8.1.1)
+        specifier: 1.0.2
+        version: 1.0.2(supports-color@8.1.1)
       '@napuketto/kernel':
         specifier: 1.0.1
         version: 1.0.1
@@ -434,8 +434,8 @@ packages:
   '@koishijs/utils@7.3.2':
     resolution: {integrity: sha512-x9kEB/nM6l+Uqtnaqqf/FyuOxcT7snp+zu0oTEgV8Z7aZ7eBfuf3Ac1CTAlaiyGPW1aOgXMUg7WL44yVIfRlOw==}
 
-  '@napuketto/adapter@1.0.1':
-    resolution: {integrity: sha512-/aRL8mL3XMsIKtWGtPezlk+YAIGUn5SWarfIpvHatWIG2y0Q8FugLiVQdNxhDYEayABDF25LjeVu4P6aN5iTeQ==}
+  '@napuketto/adapter@1.0.2':
+    resolution: {integrity: sha512-mQWpUKrwCG6oT4e2trzTL8iz4kiu5I2Q2gUIPQOgcbTSWUmfrbznbB/gsp4BFw4JANJl/jjygg3EuxdsvXYJ1g==}
     engines: {node: '>=24.11.0'}
 
   '@napuketto/kernel@1.0.1':
@@ -2314,7 +2314,7 @@ snapshots:
       cosmokit: 1.8.1
       inaba: 1.1.1
 
-  '@napuketto/adapter@1.0.1(supports-color@8.1.1)':
+  '@napuketto/adapter@1.0.2(supports-color@8.1.1)':
     dependencies:
       '@napuketto/kernel': 1.0.1
       '@napuketto/media': 1.0.0(supports-color@8.1.1)
